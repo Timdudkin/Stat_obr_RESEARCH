@@ -125,3 +125,68 @@ def test_preview_isolated_and_return_to_stable(tmp_path,install_root,monkeypatch
 def test_preview_metadata_rejects_mismatched_branch(install_root):
     tag='preview-'+'a'*12+'-'+'b'*40
     with pytest.raises(ValueError):u.release_info(install_root,{'tag_name':tag,'name':'Preview: feature/demo','prerelease':True},True)
+
+
+def test_update_receipt_file_changes(tmp_path,install_root,monkeypatch):
+    root=install_root
+    (root/'run.py').write_text('old')
+    (root/'backend').mkdir();(root/'backend'/'old.py').write_text('remove')
+    p=make_package(tmp_path);mock_download(monkeypatch,p)
+    assert u.install(root,root/'projects','2.9.5')
+    receipt=u.receipts(root)[-1]
+    assert receipt['phase']=='success' and receipt['mode']=='full'
+    changes={x['path']:x['kind'] for x in receipt['changes']['files']}
+    assert changes['run.py']=='modified' and changes['backend/old.py']=='removed'
+    assert changes['frontend/dist/app.js']=='added'
+    modified=next(x for x in receipt['changes']['files'] if x['path']=='run.py')
+    assert modified['before_sha256'] and modified['after_sha256'] and modified['before_sha256']!=modified['after_sha256']
+    assert 'projects/study.csv' not in changes
+    assert Path(receipt['active_path'])==u.active(root).resolve()
+    assert Path(receipt['backup_path']).is_dir()
+    assert receipt['installed']['tag']=='v2.9.5'
+    assert u.status_snapshot(root)['id']==receipt['id']
+
+
+def test_failure_receipt(install_root,tmp_path,monkeypatch):
+    mock_download(monkeypatch,make_package(tmp_path),bad=True)
+    assert not u.install(install_root,install_root/'projects','2.9.5')
+    assert u.receipts(install_root)[-1]['phase']=='failed'
+    assert u.active(install_root)==install_root
+
+
+def test_progress_bridge_authentication(install_root):
+    import urllib.request, urllib.error
+    u.status(install_root,'updating','test')
+    with u.progress_bridge(install_root,'request-secret',0) as port:
+        assert port
+        url=f'http://127.0.0.1:{port}/api/updates/progress?token=request-secret'
+        with urllib.request.urlopen(urllib.request.Request(url,headers={'Origin':'http://127.0.0.1:8765'}),timeout=3) as r:
+            assert json.load(r)['status']['message']=='test'
+            assert r.headers['Access-Control-Allow-Origin']=='http://127.0.0.1:8765'
+        for bad,headers in [(url.replace('request-secret','wrong'),{}),(url,{'Origin':'https://example.org'}),(url,{'Host':'evil.example'})]:
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(urllib.request.Request(bad,headers=headers),timeout=3)
+            assert err.value.code==403
+
+
+def test_transfer_progress_actual_bytes(install_root,monkeypatch,tmp_path):
+    import io
+    payload=b'x'*1500000
+    progress=u.UpdateProgress(install_root,install_root,'v2.9.5');progress.sizes={u.ARCHIVE:len(payload)}
+    monkeypatch.setattr(u,'_progress',progress)
+    monkeypatch.setattr(u,'request',lambda url:io.BytesIO(payload))
+    u.download('test',tmp_path/u.ARCHIVE,u.MAX_ARCHIVE)
+    transfer=u.status_snapshot(install_root)['transfers'][u.ARCHIVE]
+    assert transfer['received']==transfer['total']==len(payload)
+    assert (tmp_path/u.ARCHIVE).read_bytes()==payload
+
+
+def test_rollback_receipt(tmp_path,install_root,monkeypatch):
+    mock_download(monkeypatch,make_package(tmp_path))
+    assert u.install(install_root,install_root/'projects','2.9.5')
+    u.rollback(install_root,install_root/'projects')
+    record=u.receipts(install_root)[-1]
+    assert record['mode']=='rollback' and record['phase']=='success'
+    assert record['installed']['tag']=='v2.9.4'
+    assert Path(record['active_path'])==install_root.resolve()
+    assert Path(record['backup_path']).is_dir()

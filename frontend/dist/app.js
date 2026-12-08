@@ -310,6 +310,84 @@ async function api(path, method = 'GET', data) {
         throw new Error(val.detail || 'HTTP ' + r.status);
     return val;
 }
+let transferEntries = [];
+try {
+    const saved = JSON.parse(localStorage.getItem('statobr-transfer-log-v1') || '[]');
+    if (Array.isArray(saved))
+        transferEntries = saved.slice(0, 40).map((v) => ({ ...v, phase: ['running', 'processing'].includes(v.phase) ? 'interrupted' : v.phase }));
+}
+catch { }
+function transferChange(id, changes) { transferEntries = transferEntries.map(v => v.id === id ? { ...v, ...changes } : v); try {
+    localStorage.setItem('statobr-transfer-log-v1', JSON.stringify(transferEntries.slice(0, 40).map(v => ({ ...v, name: ['preview', 'import'].includes(v.kind) ? 'Файл исследования' : v.name, detail: undefined }))));
+}
+catch { } window.dispatchEvent(new Event('statobr-transfer')); }
+function transferStart(name, kind, total = null) { const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2); transferEntries = [{ id, name, kind, total, received: 0, phase: 'running', at: Date.now() }, ...transferEntries].slice(0, 40); transferChange(id, {}); return id; }
+function transferBytes(n) { if (n === null || n === undefined || !Number.isFinite(Number(n)))
+    return '—'; const v = Number(n); return v < 1024 ? v + ' Б' : v < 1048576 ? (v / 1024).toFixed(1) + ' КиБ' : (v / 1048576).toFixed(2) + ' МиБ'; }
+function handoffFile(blob, name, id) { const key = id || transferStart(name, 'export', blob.size); const url = URL.createObjectURL(blob); try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    transferChange(key, { name, phase: 'handed-off', received: blob.size, total: blob.size, detail: 'Передано браузеру. Папка сохранения определяется настройками браузера.' });
+}
+catch (e) {
+    transferChange(key, { phase: 'failed', detail: String(e) });
+    throw e;
+}
+finally {
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+} }
+async function trackedDownload(path, name) {
+    var _a;
+    const id = transferStart(name, 'download');
+    const limit = 64 * 1024 * 1024;
+    let received = 0;
+    const delegate = () => { const a = document.createElement('a'); a.href = path; a.download = name; document.body.appendChild(a); a.click(); a.remove(); transferChange(id, { phase: 'handed-off', received: 0, total: null, rate: 0, detail: 'Большой файл: передан менеджеру загрузок браузера; конечная папка и прогресс доступны там.' }); };
+    try {
+        transferChange(id, { phase: 'processing', detail: 'Сервер готовит файл…' });
+        const r = await fetch(path);
+        if (!r.ok)
+            throw new Error('HTTP ' + r.status);
+        const header = r.headers.get('content-length');
+        const total = header !== null && /^\d+$/.test(header) ? Number(header) : null;
+        if (total === null || total > limit || !r.body) {
+            await ((_a = r.body) === null || _a === void 0 ? void 0 : _a.cancel());
+            delegate();
+            return;
+        }
+        const reader = r.body.getReader();
+        const chunks = [];
+        const started = performance.now();
+        let last = 0;
+        transferChange(id, { phase: 'running', total, received: 0, detail: 'Получение файла от сервера…' });
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done)
+                break;
+            if (!value)
+                continue;
+            received += value.byteLength;
+            if (received > limit) {
+                await reader.cancel();
+                delegate();
+                return;
+            }
+            chunks.push(value);
+            if (performance.now() - last >= 200) {
+                last = performance.now();
+                transferChange(id, { received, rate: Math.round(received / Math.max(.001, (last - started) / 1000)) });
+            }
+        }
+        const blob = new Blob(chunks, { type: r.headers.get('content-type') || 'application/octet-stream' });
+        handoffFile(blob, name, id);
+    }
+    catch (e) {
+        transferChange(id, { phase: 'failed', received, detail: String(e) });
+    }
+}
 const navItems = [
     { title: 'НАЧАТЬ РАБОТУ', items: [{ key: 'overview', label: 'Обзор проекта', icon: 'overview' }, { key: 'quick', label: 'Простой анализ', icon: 'analysis' }, { key: 'descriptive', label: 'Описать данные', icon: 'data' }, { key: 'data', label: 'Наборы данных', icon: 'data' }, { key: 'quality', label: 'Качество данных', icon: 'quality' }, { key: 'reports', label: 'Отчёты', icon: 'reports' }, { key: 'dictionary', label: 'Паспорт переменных', icon: 'file' }, { key: 'matching', label: 'Объединение', icon: 'matching' }] },
     { title: 'ИССЛЕДОВАНИЕ', items: [{ key: 'research-core', label: 'Исследовательская среда', icon: 'studies' }, { key: 'workflow', label: 'Workflow Studio', icon: 'matching' }, { key: 'stat-design', label: 'Дизайн анализа', icon: 'analysis' }, { key: 'analysis', label: 'Аналитика', icon: 'analysis' }, { key: 'pathology', label: 'Патологии', icon: 'pathology' }, { key: 'groups', label: 'Группы', icon: 'groups' }, { key: 'studies', label: 'Гипотезы', icon: 'studies' }, { key: 'visits', label: 'Повторные визиты', icon: 'visits' }] },
@@ -1465,12 +1543,7 @@ class QuickAnalysisView extends React.Component {
         doc.documentElement.lang = 'ru';
         doc.body.appendChild(doc.createElement('h1')).textContent = title;
         doc.body.appendChild(content);
-        const link = document.createElement('a');
-        const url = URL.createObjectURL(new Blob(['<!doctype html><meta charset="utf-8">', doc.documentElement.outerHTML], { type: 'text/html;charset=utf-8' }));
-        link.href = url;
-        link.download = 'Stat_obr_result.html';
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 2500);
+        handoffFile(new Blob(['<!doctype html><meta charset="utf-8">', doc.documentElement.outerHTML], { type: 'text/html;charset=utf-8' }), 'Stat_obr_result.html');
     }
     recordDescription(result) { if (!result) {
         this.setState({ descriptionResult: null });
@@ -1597,12 +1670,7 @@ class QuickAnalysisView extends React.Component {
         const styles = doc.createElement('style');
         styles.textContent = 'body{font:14px/1.5 Arial,sans-serif;max-width:1100px;margin:32px auto;padding:15px;color:#243e43}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{padding:6px 9px;text-align:left;border:1px solid #bbcaca}pre{white-space:pre-wrap;overflow-wrap:anywhere}h1,h2{color:#176b61}';
         doc.head.appendChild(styles);
-        const url = URL.createObjectURL(new Blob(['<!doctype html>', doc.documentElement.outerHTML], { type: 'text/html;charset=utf-8' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = compact ? 'Stat_obr_kratkii_otchet.html' : 'Stat_obr_protokol_issledovaniya.html';
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 2500);
+        handoffFile(new Blob(['<!doctype html>', doc.documentElement.outerHTML], { type: 'text/html;charset=utf-8' }), compact ? 'Stat_obr_kratkii_otchet.html' : 'Stat_obr_protokol_issledovaniya.html');
     }
     async save() {
         const preview = this.state.preview;
@@ -2545,19 +2613,25 @@ class DescriptiveStudioView extends React.Component {
             return;
         const { base, spec } = this.state.pinned;
         const shown = this.state.result;
+        const transferId = transferStart('Отчёт ' + kind.toUpperCase(), 'export');
+        transferChange(transferId, { phase: 'processing', detail: 'Формирование отчёта…' });
         const payload = await this.task(() => api(base + '/export', 'POST', { spec, format: kind, signature: shown.signature }));
-        if (!payload || this.state.result !== shown)
+        if (!payload || this.state.result !== shown) {
+            transferChange(transferId, { phase: 'failed', detail: 'Отчёт не получен или исходный результат изменился.' });
             return;
-        const raw = atob(payload.data_base64);
-        const bytes = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++)
-            bytes[i] = raw.charCodeAt(i);
-        const url = URL.createObjectURL(new Blob([bytes], { type: payload.mime }));
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = payload.filename;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 2500);
+        }
+        try {
+            const raw = atob(payload.data_base64);
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++)
+                bytes[i] = raw.charCodeAt(i);
+            handoffFile(new Blob([bytes], { type: payload.mime }), payload.filename, transferId);
+        }
+        catch (e) {
+            transferChange(transferId, { phase: 'failed', detail: String(e) });
+            this.setState({ error: String(e) });
+            return;
+        }
         this.setState({ notice: 'Отчёт ' + kind.toUpperCase() + ' сформирован из текущей закреплённой версии данных.' });
     }
     async savePreset() {
@@ -2599,12 +2673,7 @@ class DescriptiveStudioView extends React.Component {
         const lines = [['Показатель', 'Шкала', ...keys.map((k) => DS_METRICS[k])]];
         r.variables.forEach((v) => { const m = v.kind === 'numeric' ? v.result.metrics : {}; lines.push([v.column, v.kind, ...keys.map((k) => { var _a; return k === 'n' ? v.result.n : k === 'missing' ? v.result.missing : ((_a = m[k]) !== null && _a !== void 0 ? _a : ''); })]); });
         const csv = '\ufeff' + lines.map(row => row.map(csvCell).join(';')).join('\r\n');
-        const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'statobr_descriptive_v' + r.dataset_version + '.csv';
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 2500);
+        handoffFile(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'statobr_descriptive_v' + r.dataset_version + '.csv');
     }
     render() {
         var _a, _b, _c;
@@ -2927,11 +2996,19 @@ async function sendImport(url, file, options) {
         text_columns: JSON.stringify(options.text_columns), missing: JSON.stringify(options.missing) });
     const form = new FormData();
     form.append('file', file);
-    const response = await fetch(url + '?' + params, { method: 'POST', body: form });
-    const result = await response.json();
-    if (!response.ok)
-        throw new Error(result.detail || 'Не удалось прочитать файл.');
-    return result;
+    const id = transferStart(file.name, url.includes('/preview') ? 'preview' : 'import', file.size);
+    return new Promise((resolve, reject) => { const xhr = new XMLHttpRequest(); const started = performance.now(); xhr.open('POST', url + '?' + params); xhr.upload.onprogress = e => transferChange(id, { received: e.loaded, total: e.lengthComputable ? e.total : null, rate: Math.round(e.loaded / Math.max(.001, (performance.now() - started) / 1000)) }); xhr.upload.onload = () => transferChange(id, { phase: 'processing', detail: 'Файл передан серверу. Обработка…' }); const fail = (message) => { transferChange(id, { phase: 'failed', detail: message }); reject(new Error(message)); }; xhr.onerror = () => fail('Ошибка соединения'); xhr.onabort = () => fail('Передача прервана'); xhr.onload = () => { try {
+        const result = JSON.parse(xhr.responseText);
+        if (xhr.status < 200 || xhr.status >= 300) {
+            fail(String(result.detail || 'Не удалось прочитать файл.'));
+            return;
+        }
+        transferChange(id, { phase: 'success', detail: url.includes('/preview') ? 'Предпросмотр готов; импорт ещё не подтверждён.' : 'Импорт завершён.' });
+        resolve(result);
+    }
+    catch (e) {
+        fail(String(e));
+    } }; xhr.send(form); });
 }
 class ImportDialog extends React.Component {
     constructor(props) {
@@ -3016,13 +3093,101 @@ class ImportDialog extends React.Component {
                         React.createElement("button", { className: "btn secondary", onClick: this.props.onClose }, "\u041E\u0442\u043C\u0435\u043D\u0430")))));
     }
 }
+function transferDetailedDefault() { try {
+    return localStorage.getItem('statobr-transfer-detail') !== 'compact';
+}
+catch {
+    return true;
+} }
+const updateStages = [['resolve', 'Проверка релиза'], ['download', 'Скачивание'], ['verify', 'Контроль SHA-256'], ['extract', 'Подготовка файлов'], ['backup', 'Резервная копия'], ['dependencies', 'Зависимости'], ['preflight', 'Проверка сборки'], ['activate', 'Переключение']];
+function PathLine({ label, value }) { return value ? React.createElement("div", { className: "transfer-path" },
+    React.createElement("span", null, label),
+    React.createElement("code", null, String(value)),
+    React.createElement("button", { className: "btn secondary", onClick: () => { var _a; return (_a = navigator.clipboard) === null || _a === void 0 ? void 0 : _a.writeText(String(value)).catch(() => { }); }, title: "\u041A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043F\u0443\u0442\u044C" }, "\u041A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C")) : null; }
+function transferPercent(received, total) { return typeof total === 'number' && total > 0 ? ' · ' + Math.min(100, Math.floor((Number(received) || 0) / total * 100)) + '%' : ''; }
+function TransferBar({ received, total, active }) { const known = typeof total === 'number' && total > 0; const percent = known ? Math.min(100, Math.round(received / total * 100)) : 0; return React.createElement("div", { className: 'transfer-progress ' + (!known && active ? 'indeterminate' : ''), role: "progressbar", "aria-label": "\u041F\u0435\u0440\u0435\u0434\u0430\u0447\u0430 \u0444\u0430\u0439\u043B\u0430", "aria-valuenow": known ? percent : undefined, "aria-valuemin": 0, "aria-valuemax": 100 },
+    React.createElement("div", { style: { width: known ? percent + '%' : active ? '35%' : '0%' } })); }
+function UpdateReceipt({ item, detailed = true }) { var _a, _b, _c, _d, _e, _f; if (!item)
+    return null; const counts = (_a = item.changes) === null || _a === void 0 ? void 0 : _a.counts; const stage = updateStages.findIndex(v => v[0] === item.stage); const finished = item.phase === 'success'; const active = item.phase === 'updating'; return React.createElement("div", { className: "transfer-receipt" },
+    React.createElement("div", { className: "transfer-receipt-head" },
+        React.createElement("div", null,
+            React.createElement("strong", null,
+                ((_b = item.from) === null || _b === void 0 ? void 0 : _b.tag) || 'Обновление',
+                " \u2192 ",
+                ((_c = item.installed) === null || _c === void 0 ? void 0 : _c.tag) || item.target || '—'),
+            React.createElement("small", null, item.message)),
+        chip(finished ? 'Установлено' : item.phase === 'failed' ? 'Ошибка' : active ? 'Выполняется' : item.phase || '—', finished ? 'good' : item.phase === 'failed' ? 'bad' : 'neutral')),
+    active ? React.createElement("div", { className: "transfer-stages" }, updateStages.map((v, i) => React.createElement("div", { key: v[0], className: i === stage ? 'active' : i < stage ? 'done' : '' },
+        React.createElement("span", null, i < stage ? '✓' : String(i + 1)),
+        v[1]))) : null,
+    Object.entries(item.transfers || {}).map(([name, x]) => React.createElement("div", { key: name, className: "transfer-file" },
+        React.createElement("div", null,
+            React.createElement("strong", null, name),
+            React.createElement("span", null,
+                transferBytes(x.received),
+                " / ",
+                transferBytes(x.total),
+                transferPercent(x.received, x.total),
+                x.bytes_per_second ? ' · ' + transferBytes(x.bytes_per_second) + '/с' : '')),
+        React.createElement(TransferBar, { received: x.received, total: x.total, active: active && item.asset === name && item.stage === 'download' }))),
+    item.mode || item.elapsed_seconds !== undefined ? React.createElement("p", { className: "text-note" },
+        item.mode === 'delta' ? 'Дифференциальный пакет' : item.mode === 'full' ? 'Полный архив' : item.mode === 'rollback' ? 'Откат' : 'Операция',
+        " \u00B7 ",
+        Math.round(item.elapsed_seconds || 0),
+        " \u0441",
+        item.started_at ? ' · ' + new Date(item.started_at * 1000).toLocaleString('ru-RU') : '') : null,
+    item.fallback_reason ? React.createElement("p", { className: "text-note" },
+        "\u041F\u0440\u0438\u0447\u0438\u043D\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438 \u043F\u043E\u043B\u043D\u043E\u0433\u043E \u0430\u0440\u0445\u0438\u0432\u0430: ",
+        item.fallback_reason) : null,
+    counts ? React.createElement("div", { className: "transfer-counts" }, [['added', 'Добавлено'], ['modified', 'Изменено'], ['removed', 'Удалено из новой сборки'], ['unchanged', 'Без изменений']].map(([k, label]) => React.createElement("div", { key: k },
+        React.createElement("b", null, counts[k]),
+        React.createElement("small", null, label)))) : null,
+    detailed ? React.createElement(React.Fragment, null,
+        React.createElement(PathLine, { label: "\u041F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0430\u044F \u0441\u0431\u043E\u0440\u043A\u0430", value: item.source_path }),
+        React.createElement(PathLine, { label: "\u041F\u0443\u0442\u044C \u0441\u0431\u043E\u0440\u043A\u0438", value: item.active_path }),
+        React.createElement(PathLine, { label: "\u0420\u0435\u0437\u0435\u0440\u0432\u043D\u0430\u044F \u043A\u043E\u043F\u0438\u044F", value: item.backup_path }),
+        React.createElement(PathLine, { label: "\u0418\u0441\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u043D\u0438\u044F \u0446\u0435\u043B\u0435\u0432\u043E\u0439 \u0441\u0431\u043E\u0440\u043A\u0438", value: item.data_path }),
+        item.notes ? React.createElement("details", null,
+            React.createElement("summary", null, "\u041E\u043F\u0438\u0441\u0430\u043D\u0438\u0435 \u0440\u0435\u043B\u0438\u0437\u0430"),
+            React.createElement("pre", { className: "transfer-notes" }, item.notes)) : null,
+        ((_e = (_d = item.changes) === null || _d === void 0 ? void 0 : _d.files) === null || _e === void 0 ? void 0 : _e.length) ? React.createElement("details", null,
+            React.createElement("summary", null,
+                "\u0418\u0437\u043C\u0435\u043D\u0451\u043D\u043D\u044B\u0435 \u0444\u0430\u0439\u043B\u044B (",
+                item.changes.files.length,
+                ")"),
+            React.createElement("div", { className: "transfer-file-list" }, item.changes.files.map((v) => React.createElement("div", { key: v.path },
+                React.createElement("span", { className: 'transfer-kind ' + v.kind }, { added: '+', modified: '~', removed: '−' }[v.kind]),
+                React.createElement("code", { title: (v.before_sha256 || '—') + ' → ' + (v.after_sha256 || '—') }, v.path),
+                React.createElement("small", null,
+                    transferBytes(v.before_bytes),
+                    " \u2192 ",
+                    transferBytes(v.after_bytes)))))) : null,
+        React.createElement("button", { className: "btn secondary", onClick: () => handoffFile(new Blob([JSON.stringify(item, null, 2)], { type: 'application/json' }), 'statobr-update-' + (item.id || 'receipt') + '.json') }, "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C \u043A\u0432\u0438\u0442\u0430\u043D\u0446\u0438\u044E JSON"),
+        ((_f = item.events) === null || _f === void 0 ? void 0 : _f.length) ? React.createElement("details", null,
+            React.createElement("summary", null,
+                "\u0416\u0443\u0440\u043D\u0430\u043B \u044D\u0442\u0430\u043F\u043E\u0432 (",
+                item.events.length,
+                ")"),
+            item.events.map((v, i) => React.createElement("p", { className: "transfer-event", key: i },
+                new Date(v.at * 1000).toLocaleTimeString('ru-RU'),
+                " \u00B7 ",
+                v.message))) : null) : null,
+    item.release_url ? React.createElement("a", { href: item.release_url, target: "_blank", rel: "noreferrer" }, "\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430 \u0440\u0435\u043B\u0438\u0437\u0430 GitHub") : null); }
 class UpdatePanel extends React.Component {
     constructor() {
         super(...arguments);
-        this.state = { current: '', tag: '', branch: 'main', preview: false, channelsEnabled: false, enabled: false, hidden: false, busy: false, message: '', channels: [], selected: '', latest: '', available: false, notes: '' };
+        this.state = { current: '', tag: '', branch: 'main', preview: false, channelsEnabled: false, progressEnabled: false, progressToken: '', enabled: false, hidden: false, busy: false, message: '', channels: [], selected: '', latest: '', available: false, notes: '', sizes: {}, installation: null, receipt: null, receipts: [], transfers: transferEntries, tab: 'updates', open: false, detailed: transferDetailedDefault() };
+        this.transferListener = () => this.setState({ transfers: transferEntries });
     }
-    componentDidMount() { api('/api/updates/status').then(r => { var _a; return this.setState({ current: r.version, tag: r.tag || 'v' + r.version, branch: r.branch || 'main', preview: r.preview, channelsEnabled: r.channels_enabled, enabled: r.enabled, hidden: r.hidden, message: ((_a = r.status) === null || _a === void 0 ? void 0 : _a.message) || '' }); }).catch(() => { }); }
-    componentWillUnmount() { if (this.timer !== undefined)
+    async refreshStatus() { const r = await api('/api/updates/status'); this.setState({ current: r.version, tag: r.tag || 'v' + r.version, branch: r.branch || 'main', preview: r.preview, channelsEnabled: r.channels_enabled, progressEnabled: r.progress_enabled, progressToken: r.progress_token || '', enabled: r.enabled, hidden: r.hidden, installation: r.installation, receipt: r.status, receipts: r.receipts || [] }); return r; }
+    componentDidMount() { window.addEventListener('statobr-transfer', this.transferListener); try {
+        if (sessionStorage.getItem('statobr-show-update-receipt')) {
+            sessionStorage.removeItem('statobr-show-update-receipt');
+            this.setState({ open: true });
+        }
+    }
+    catch { } this.refreshStatus().catch(() => { }); }
+    componentWillUnmount() { window.removeEventListener('statobr-transfer', this.transferListener); if (this.timer !== undefined)
         window.clearTimeout(this.timer); }
     async check() { this.setState({ busy: true, message: 'Проверка GitHub…' }); try {
         if (this.state.channelsEnabled) {
@@ -3032,7 +3197,7 @@ class UpdatePanel extends React.Component {
         }
         else {
             const r = await api('/api/updates/check');
-            this.setState({ latest: r.latest, available: r.available, notes: r.notes, message: r.available ? 'Доступна новая версия.' : 'Установлена актуальная версия.' });
+            this.setState({ latest: r.latest, available: r.available, notes: r.notes, sizes: r.sizes || {}, message: r.available ? 'Доступна новая версия.' : 'Установлена актуальная версия.' });
         }
     }
     catch (e) {
@@ -3044,9 +3209,10 @@ class UpdatePanel extends React.Component {
     async install() {
         const s = this.state;
         const chosen = s.channels.find((c) => c.tag === s.selected);
-        if (!window.confirm(((chosen === null || chosen === void 0 ? void 0 : chosen.preview) ? 'Экспериментальная сборка использует отдельную папку исследований. Не используйте её для критичных данных. ' : '') + 'Сохраните правки и закройте другие вкладки. Сервер перезапустится. Продолжить?'))
+        if (!window.confirm(((chosen === null || chosen === void 0 ? void 0 : chosen.preview) ? 'Экспериментальная сборка использует отдельную папку исследований. ' : '') + 'Сохраните правки и закройте другие вкладки. Сервер перезапустится. Продолжить?'))
             return;
-        this.setState({ busy: true, message: 'Скачивание и проверка сборки…' });
+        const started = Date.now();
+        this.setState({ busy: true, receipt: null, message: 'Запрос на установку отправлен…' });
         try {
             if (s.channelsEnabled)
                 await api('/api/updates/switch', 'POST', { tag: s.selected });
@@ -3057,23 +3223,36 @@ class UpdatePanel extends React.Component {
             this.setState({ busy: false, message: String(e) });
             return;
         }
-        const started = Date.now();
-        const poll = async () => { var _a; try {
-            const r = await api('/api/updates/status');
+        const poll = async () => { var _a, _b; try {
+            const r = await this.refreshStatus();
             if ((r.tag || 'v' + r.version) !== s.tag) {
+                try {
+                    sessionStorage.setItem('statobr-show-update-receipt', '1');
+                }
+                catch { }
                 window.location.reload();
                 return;
             }
-            if (Date.now() - started > 5000 && ((_a = r.status) === null || _a === void 0 ? void 0 : _a.phase) === 'failed') {
+            if (Date.now() - started > 5000 && ((_a = r.status) === null || _a === void 0 ? void 0 : _a.phase) === 'failed' && (!r.status.updated_at || r.status.updated_at * 1000 >= started - 1000)) {
                 this.setState({ busy: false, message: r.status.message });
                 return;
             }
         }
-        catch { } if (Date.now() - started > 45 * 60 * 1000) {
+        catch {
+            if (s.progressEnabled) {
+                try {
+                    const response = await fetch('http://127.0.0.1:8766/api/updates/progress?token=' + encodeURIComponent(s.progressToken), { cache: 'no-store' });
+                    const r = await response.json();
+                    if (response.ok && r.bridge && ((_b = r.status) === null || _b === void 0 ? void 0 : _b.started_at) * 1000 >= started - 1000)
+                        this.setState({ receipt: r.status, message: 'Сервер обновляется; журнал доступен.' });
+                }
+                catch { }
+            }
+        } if (Date.now() - started > 45 * 60 * 1000) {
             this.setState({ busy: false, message: 'Проверьте журнал запуска сервера.' });
             return;
-        } this.timer = window.setTimeout(poll, 2500); };
-        this.timer = window.setTimeout(poll, 3000);
+        } this.timer = window.setTimeout(poll, 1200); };
+        this.timer = window.setTimeout(poll, 1000);
     }
     async stop() { if (!window.confirm('Остановить локальный сервер? Сохраните изменения.'))
         return; try {
@@ -3083,31 +3262,86 @@ class UpdatePanel extends React.Component {
     catch (e) {
         this.setState({ message: String(e) });
     } }
-    render() { const s = this.state; const chosen = s.channels.find((c) => c.tag === s.selected); return React.createElement("details", { className: "panel update-panel" },
+    render() { var _a, _b, _c, _d; const s = this.state; const chosen = s.channels.find((c) => c.tag === s.selected); const sizes = (chosen === null || chosen === void 0 ? void 0 : chosen.sizes) || s.sizes || {}; const active = s.transfers.filter(v => ['running', 'processing'].includes(v.phase)).length; return React.createElement("details", { className: "panel update-panel transfer-center", open: s.open, onToggle: (e) => { if (e.currentTarget.open !== s.open)
+            this.setState({ open: e.currentTarget.open }); } },
         React.createElement("summary", null,
-            "\u0412\u0435\u0440\u0441\u0438\u0438 \u0438 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F ",
-            s.current ? '· ' + s.current : '',
-            s.preview ? ' · ' + s.branch + ' (эксперимент)' : ''),
+            React.createElement(I, { n: "download", size: 20 }),
+            React.createElement("span", null, "\u0426\u0435\u043D\u0442\u0440 \u0437\u0430\u0433\u0440\u0443\u0437\u043E\u043A \u0438 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0439"),
+            React.createElement("small", null,
+                s.current ? 'v' + s.current : 'Локальный сервер',
+                " \u00B7 ",
+                s.branch),
+            active || s.busy ? React.createElement("span", { className: "transfer-active" }, active + (s.busy ? 1 : 0)) : null),
         React.createElement("div", { className: "update-panel-body" },
-            React.createElement("p", { className: "text-note" }, "\u0421\u0442\u0430\u0431\u0438\u043B\u044C\u043D\u0430\u044F \u0432\u0435\u0440\u0441\u0438\u044F \u0438 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043D\u044B\u0435 \u0441\u0431\u043E\u0440\u043A\u0438 \u0432\u0435\u0442\u043E\u043A. \u042D\u043A\u0441\u043F\u0435\u0440\u0438\u043C\u0435\u043D\u0442\u0430\u043B\u044C\u043D\u044B\u0435 \u0432\u0435\u0442\u043A\u0438 \u0438\u043C\u0435\u044E\u0442 \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u044B\u0435 \u0438\u0441\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u043D\u0438\u044F. \u041D\u0435\u0438\u0437\u043C\u0435\u043D\u0451\u043D\u043D\u044B\u0435 \u0444\u0430\u0439\u043B\u044B \u043F\u0435\u0440\u0435\u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u044E\u0442\u0441\u044F \u043F\u0440\u0438 \u043D\u0430\u043B\u0438\u0447\u0438\u0438 \u0441\u043E\u0432\u043C\u0435\u0441\u0442\u0438\u043C\u043E\u0433\u043E \u043F\u0430\u043A\u0435\u0442\u0430 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439."),
-            !s.channelsEnabled ? React.createElement("p", null, "\u0414\u043B\u044F \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F \u0432\u0435\u0442\u043E\u043A \u043D\u0443\u0436\u043D\u0430 \u043D\u043E\u0432\u0430\u044F \u0447\u0438\u0441\u0442\u0430\u044F \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0430 2.10.0 \u0438\u043B\u0438 \u043D\u043E\u0432\u0435\u0435. \u041E\u0431\u044B\u0447\u043D\u044B\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u043E\u0441\u0442\u0430\u044E\u0442\u0441\u044F \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B.") : null,
-            React.createElement("div", { className: "form-actions" },
-                React.createElement("button", { className: "btn secondary", disabled: s.busy, onClick: () => this.check() },
-                    React.createElement(I, { n: "refresh", size: 16 }),
-                    " \u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0441\u0431\u043E\u0440\u043A\u0438"),
-                s.channels.length ? React.createElement("select", { "aria-label": "\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0435 \u0441\u0431\u043E\u0440\u043A\u0438", value: s.selected, disabled: s.busy, onChange: (e) => this.setState({ selected: e.target.value }) }, s.channels.map((c) => React.createElement("option", { key: c.tag, value: c.tag }, c.preview ? c.branch + ' · ' + c.tag.slice(-7) : 'Стабильная ' + c.version))) : null,
-                (s.channelsEnabled ? chosen && s.selected !== s.tag : s.available) ? React.createElement("button", { className: "btn primary", disabled: s.busy || !s.enabled, onClick: () => this.install() },
-                    React.createElement(I, { n: "download", size: 16 }),
-                    " \u0423\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u0443\u044E \u0441\u0431\u043E\u0440\u043A\u0443") : null,
-                s.channelsEnabled && s.enabled ? React.createElement("button", { className: "btn secondary", disabled: s.busy, onClick: () => this.stop() }, "\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0435\u0440\u0432\u0435\u0440") : null),
-            s.preview ? React.createElement("p", { role: "alert" },
-                "\u042D\u043A\u0441\u043F\u0435\u0440\u0438\u043C\u0435\u043D\u0442\u0430\u043B\u044C\u043D\u0430\u044F \u0432\u0435\u0442\u043A\u0430: ",
-                s.branch,
-                ". \u0414\u0430\u043D\u043D\u044B\u0435 \u043E\u0441\u043D\u043E\u0432\u043D\u043E\u0439 \u0432\u0435\u0440\u0441\u0438\u0438 \u043D\u0435 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u044B.") : null,
-            s.message ? React.createElement("p", { role: "status" }, s.message) : null,
-            ((chosen === null || chosen === void 0 ? void 0 : chosen.notes) || s.notes) ? React.createElement("details", null,
-                React.createElement("summary", null, "\u041E\u043F\u0438\u0441\u0430\u043D\u0438\u0435 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439"),
-                React.createElement("p", { style: { whiteSpace: 'pre-wrap' } }, (chosen === null || chosen === void 0 ? void 0 : chosen.notes) || s.notes)) : null)); }
+            React.createElement("div", { className: "transfer-tabs" }, [['updates', 'Обновления'], ['files', 'Загрузки и экспорт'], ['history', 'История установок']].map(([id, label]) => React.createElement("button", { key: id, className: 'btn ' + (s.tab === id ? 'primary' : 'secondary'), onClick: () => this.setState({ tab: id }) }, label))),
+            React.createElement("div", { className: "transfer-mode" },
+                React.createElement("span", null, "\u0423\u0440\u043E\u0432\u0435\u043D\u044C \u043F\u043E\u0434\u0440\u043E\u0431\u043D\u043E\u0441\u0442\u0438"),
+                React.createElement("button", { className: 'btn ' + (s.detailed ? 'secondary' : 'primary'), onClick: () => { this.setState({ detailed: false }); try {
+                        localStorage.setItem('statobr-transfer-detail', 'compact');
+                    }
+                    catch { } } }, "\u041A\u0440\u0430\u0442\u043A\u043E"),
+                React.createElement("button", { className: 'btn ' + (s.detailed ? 'primary' : 'secondary'), onClick: () => { this.setState({ detailed: true }); try {
+                        localStorage.setItem('statobr-transfer-detail', 'detailed');
+                    }
+                    catch { } } }, "\u041E\u0442\u043B\u0430\u0434\u043A\u0430")),
+            s.tab === 'updates' ? React.createElement(React.Fragment, null,
+                React.createElement("div", { className: "transfer-hero" },
+                    React.createElement("div", null,
+                        React.createElement("span", { className: "eyebrow" }, "\u0423\u0421\u0422\u0410\u041D\u041E\u0412\u041B\u0415\u041D\u041D\u0410\u042F \u0421\u0411\u041E\u0420\u041A\u0410"),
+                        React.createElement("h2", null, s.current || '—'),
+                        React.createElement("p", null,
+                            s.branch,
+                            " \u00B7 ",
+                            s.preview ? 'экспериментальная' : 'стабильная')),
+                    React.createElement("div", { className: "form-actions" },
+                        React.createElement("button", { className: "btn secondary", disabled: s.busy, onClick: () => this.check() },
+                            React.createElement(I, { n: "refresh", size: 16 }),
+                            " \u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0441\u0431\u043E\u0440\u043A\u0438"),
+                        s.channelsEnabled && s.enabled ? React.createElement("button", { className: "btn secondary", disabled: s.busy, onClick: () => this.stop() }, "\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0435\u0440\u0432\u0435\u0440") : null)),
+                s.detailed ? React.createElement(React.Fragment, null,
+                    React.createElement(PathLine, { label: "\u041A\u043E\u0440\u0435\u043D\u044C \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0438", value: (_a = s.installation) === null || _a === void 0 ? void 0 : _a.install_root }),
+                    React.createElement(PathLine, { label: "\u0410\u043A\u0442\u0438\u0432\u043D\u0430\u044F \u0441\u0431\u043E\u0440\u043A\u0430", value: (_b = s.installation) === null || _b === void 0 ? void 0 : _b.active_path }),
+                    React.createElement(PathLine, { label: "\u0418\u0441\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u043D\u0438\u044F", value: (_c = s.installation) === null || _c === void 0 ? void 0 : _c.data_path }),
+                    React.createElement(PathLine, { label: "\u0416\u0443\u0440\u043D\u0430\u043B \u0441\u043A\u0440\u044B\u0442\u043E\u0433\u043E \u0437\u0430\u043F\u0443\u0441\u043A\u0430", value: s.hidden ? (_d = s.installation) === null || _d === void 0 ? void 0 : _d.log_path : null })) : null,
+                !s.progressEnabled ? React.createElement("p", { className: "text-note" }, "\u0414\u043B\u044F \u0436\u0438\u0432\u043E\u0433\u043E \u043F\u0440\u043E\u0433\u0440\u0435\u0441\u0441\u0430 \u0432\u043E \u0432\u0440\u0435\u043C\u044F \u043F\u0435\u0440\u0435\u0437\u0430\u043F\u0443\u0441\u043A\u0430 \u043D\u0443\u0436\u0435\u043D \u043D\u043E\u0432\u044B\u0439 \u0437\u0430\u0433\u0440\u0443\u0437\u0447\u0438\u043A \u0438\u0437 \u0447\u0438\u0441\u0442\u043E\u0439 \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0438. \u0418\u0441\u0442\u043E\u0440\u0438\u044F \u0441\u0442\u0430\u0440\u044B\u0445 \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043E\u043A \u043C\u043E\u0436\u0435\u0442 \u043E\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u043E\u0432\u0430\u0442\u044C.") : null,
+                React.createElement("div", { className: "form-actions" },
+                    s.channels.length ? React.createElement("select", { "aria-label": "\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0435 \u0441\u0431\u043E\u0440\u043A\u0438", value: s.selected, disabled: s.busy, onChange: (e) => this.setState({ selected: e.target.value }) }, s.channels.map((c) => React.createElement("option", { key: c.tag, value: c.tag }, c.preview ? c.branch + ' · ' + c.tag.slice(-7) : 'Стабильная ' + c.version))) : null,
+                    (s.channelsEnabled ? chosen && s.selected !== s.tag : s.available) ? React.createElement("button", { className: "btn primary", disabled: s.busy || !s.enabled, onClick: () => this.install() },
+                        React.createElement(I, { n: "download", size: 16 }),
+                        " \u0423\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u0443\u044E \u0441\u0431\u043E\u0440\u043A\u0443") : null),
+                sizes['Stat_obr_Research_Lab.zip'] ? React.createElement("div", { className: "transfer-counts" },
+                    React.createElement("div", null,
+                        React.createElement("b", null, transferBytes(sizes['Stat_obr_Research_Lab.zip'])),
+                        React.createElement("small", null, "\u041F\u043E\u043B\u043D\u044B\u0439 \u0430\u0440\u0445\u0438\u0432")),
+                    sizes['Stat_obr_delta.zip'] ? React.createElement("div", null,
+                        React.createElement("b", null, transferBytes(sizes['Stat_obr_delta.zip'])),
+                        React.createElement("small", null, "\u041F\u0430\u043A\u0435\u0442 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439 (\u0435\u0441\u043B\u0438 \u0441\u043E\u0432\u043C\u0435\u0441\u0442\u0438\u043C)")) : null) : null,
+                s.message ? React.createElement("p", { role: "status" }, s.message) : null,
+                ((chosen === null || chosen === void 0 ? void 0 : chosen.notes) || s.notes) ? React.createElement("details", null,
+                    React.createElement("summary", null, "\u0427\u0442\u043E \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u043E\u0441\u044C \u0432 \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u043E\u0439 \u0441\u0431\u043E\u0440\u043A\u0435"),
+                    React.createElement("pre", { className: "transfer-notes" }, (chosen === null || chosen === void 0 ? void 0 : chosen.notes) || s.notes)) : null,
+                React.createElement(UpdateReceipt, { item: s.receipt, detailed: s.detailed })) : s.tab === 'history' ? React.createElement(React.Fragment, null, s.receipts.length ? s.receipts.slice().reverse().map((v) => React.createElement(UpdateReceipt, { key: v.id, item: v, detailed: s.detailed })) : React.createElement("p", { className: "text-note" }, "\u0418\u0441\u0442\u043E\u0440\u0438\u044F \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043E\u043A \u043F\u043E\u043A\u0430 \u043F\u0443\u0441\u0442\u0430.")) : React.createElement(React.Fragment, null,
+                s.transfers.length ? s.transfers.map(v => React.createElement("div", { className: "transfer-receipt", key: v.id },
+                    React.createElement("div", { className: "transfer-receipt-head" },
+                        React.createElement("div", null,
+                            React.createElement("strong", null, v.name),
+                            React.createElement("small", null,
+                                { export: 'Экспорт', download: 'Загрузка', preview: 'Предпросмотр импорта', import: 'Импорт' }[v.kind],
+                                " \u00B7 ",
+                                new Date(v.at).toLocaleString('ru-RU'))),
+                        chip({ running: 'Передача', processing: 'Обработка', success: 'Готово', 'handed-off': 'Передано браузеру', failed: 'Ошибка', interrupted: 'Прервано' }[v.phase] || v.phase)),
+                    React.createElement(TransferBar, { received: v.received, total: v.total, active: v.phase === 'running' }),
+                    React.createElement("small", null,
+                        transferBytes(v.received),
+                        " / ",
+                        transferBytes(v.total),
+                        transferPercent(v.received, v.total),
+                        v.rate ? ' · ' + transferBytes(v.rate) + '/с' : ''),
+                    React.createElement("p", { className: "text-note" }, v.detail || (v.phase === 'handed-off' ? 'Конечное сохранение контролируется браузером.' : v.phase === 'interrupted' ? 'Страница была перезагружена; итог не подтверждён.' : v.phase === 'success' ? 'Операция завершена.' : v.phase === 'failed' ? 'Операция завершилась ошибкой.' : 'Передача файла…')))) : React.createElement("p", { className: "text-note" }, "\u0417\u0434\u0435\u0441\u044C \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u0438\u043C\u043F\u043E\u0440\u0442, \u044D\u043A\u0441\u043F\u043E\u0440\u0442 \u0438 \u0440\u0435\u0437\u0435\u0440\u0432\u043D\u044B\u0435 \u043A\u043E\u043F\u0438\u0438."),
+                React.createElement("button", { className: "btn secondary", onClick: () => { transferEntries = transferEntries.filter(v => ['running', 'processing'].includes(v.phase)); try {
+                        localStorage.setItem('statobr-transfer-log-v1', JSON.stringify(transferEntries.map(v => ({ ...v, name: ['preview', 'import'].includes(v.kind) ? 'Файл исследования' : v.name, detail: undefined }))));
+                    }
+                    catch { } this.setState({ transfers: transferEntries }); } }, "\u041E\u0447\u0438\u0441\u0442\u0438\u0442\u044C \u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043D\u043D\u044B\u0435 \u043E\u043F\u0435\u0440\u0430\u0446\u0438\u0438")))); }
 }
 class App extends React.Component {
     constructor(props) {
@@ -3851,7 +4085,7 @@ class App extends React.Component {
                             React.createElement(I, { n: "search", size: 17 }),
                             React.createElement("input", { "aria-label": "\u041F\u043E\u0438\u0441\u043A \u043F\u043E \u0442\u0430\u0431\u043B\u0438\u0446\u0435", placeholder: "\u041F\u043E\u0438\u0441\u043A \u043F\u043E \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u044F\u043C\u2026", value: s.search, onChange: (e) => this.tablePage(1, e.target.value) })),
                         React.createElement("select", { "aria-label": "\u0421\u0442\u0440\u043E\u043A \u043D\u0430 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435", value: s.pageSize, onChange: (e) => this.tablePage(1, s.search, Number(e.target.value)) }, [20, 30, 50, 100].map(n => React.createElement("option", { key: n }, n))),
-                        React.createElement("a", { className: "btn subtle", href: u(s.projectId, s.datasetId, '/export.csv') },
+                        React.createElement("button", { className: "btn subtle", onClick: () => trackedDownload(u(s.projectId, s.datasetId, '/export.csv'), 'dataset.csv') },
                             React.createElement(I, { n: "download", size: 16 }),
                             " CSV"))),
                 React.createElement(InteractiveGrid, { key: s.datasetId + '|' + t.dataset.current_version, table: t, project: s.projectId, search: s.search, identifierNames: (((_a = s.audit) === null || _a === void 0 ? void 0 : _a.columns) || []).filter((c) => c.identifier_warning).map((c) => c.name), edit: (r, c, m) => this.selectCell(r, c, m), describe: () => this.navigate('descriptive'), refreshed: async () => { await this.refreshProjects(); await this.refreshDataset(); } }),
@@ -4626,7 +4860,7 @@ class App extends React.Component {
                     s.doctor ? React.createElement("pre", { className: "json-panel" }, JSON.stringify(s.doctor, null, 2)) : null)),
                 card('Резервная копия', React.createElement("div", null,
                     React.createElement("p", { className: "text-note" }, "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442 \u0438\u0441\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u043D\u0438\u044F, \u0438\u0441\u0442\u043E\u0440\u0438\u044E, \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B \u0438 \u0441\u043B\u0443\u0436\u0435\u0431\u043D\u044B\u0435 \u043A\u043B\u044E\u0447\u0438 \u0432 \u0430\u0440\u0445\u0438\u0432. \u041A\u043E\u043F\u0438\u044F \u043C\u043E\u0436\u0435\u0442 \u0441\u043E\u0434\u0435\u0440\u0436\u0430\u0442\u044C \u043F\u0435\u0440\u0441\u043E\u043D\u0430\u043B\u044C\u043D\u044B\u0435 \u0441\u0432\u0435\u0434\u0435\u043D\u0438\u044F \u2014 \u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0435\u0451 \u0437\u0430\u0449\u0438\u0449\u0451\u043D\u043D\u043E."),
-                    React.createElement("a", { href: "/api/backup.zip", className: "btn primary" },
+                    React.createElement("button", { onClick: () => trackedDownload('/api/backup.zip', 'statobr_workspace_backup.zip'), className: "btn primary" },
                         React.createElement(I, { n: "download", size: 16 }),
                         " \u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0440\u0435\u0437\u0435\u0440\u0432\u043D\u0443\u044E \u043A\u043E\u043F\u0438\u044E"),
                     React.createElement("div", { className: "note-strip" },

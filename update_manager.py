@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -14,11 +15,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 import uuid
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
+PROGRESS_PORT = 8766
+_progress = None
 ARCHIVE = 'Stat_obr_Research_Lab.zip'
 CHECKSUM = ARCHIVE + '.sha256'
 DELTA = 'Stat_obr_delta.zip'
@@ -78,13 +83,13 @@ def release_info(root, release, preview=False):
     else:
         branch = 'main'; v = tag.removeprefix('v'); version_key(v)
         if release.get('prerelease') or not re.fullmatch(r'v\d+\.\d+\.\d+',tag): raise ValueError('Not a stable release')
-    assets = {a['name']:a for a in release['assets']}; urls = {}
+    assets = {a['name']:a for a in release['assets']}; urls = {}; sizes = {}
     for name, limit in [(ARCHIVE,MAX_ARCHIVE),(CHECKSUM,4096),(DELTA,MAX_ARCHIVE),(DELTA_CHECKSUM,4096)]:
         if name not in assets and name in (DELTA,DELTA_CHECKSUM): continue
         asset=assets[name]; url=f'https://github.com/{repo}/releases/download/{tag}/{name}'
         if asset['browser_download_url'] != url or not 0 < asset['size'] <= limit: raise ValueError('Invalid release asset')
-        urls[name]=url
-    return {'version':v,'tag':tag,'branch':branch,'preview':preview,'notes':str(release.get('body') or '')[:5000], 'urls':urls,
+        urls[name]=url; sizes[name]=asset['size']
+    return {'version':v,'tag':tag,'branch':branch,'preview':preview,'notes':str(release.get('body') or '')[:5000], 'urls':urls, 'sizes':sizes, 'published_at':release.get('published_at'),
             'url':f'https://github.com/{repo}/releases/tag/{tag}'}
 
 def latest(root=ROOT):
@@ -127,11 +132,16 @@ def workspace_for(root, stable_data, slot):
 
 def download(url, path, limit):
     with request(url) as response, open(path,'wb') as out:
-        total=0
+        total=0; started=time.monotonic(); last=0
+        if _progress and path.name in (ARCHIVE,DELTA):
+            _progress.download(path.name,0)
         while chunk:=response.read(1024*1024):
             total+=len(chunk)
             if total>limit: raise ValueError('Download too large')
             out.write(chunk)
+            if _progress and path.name in (ARCHIVE,DELTA) and time.monotonic()-last>=.25:
+                _progress.download(path.name,total,started); last=time.monotonic()
+        if _progress and path.name in (ARCHIVE,DELTA): _progress.download(path.name,total,started)
 
 def digest(path):
     with open(path,'rb') as f: return hashlib.file_digest(f,'sha256').hexdigest() if hasattr(hashlib,'file_digest') else _digest(f)
@@ -260,15 +270,104 @@ def preflight(root,slot,backup):
             'import sys; sys.path.insert(0,"backend"); from api.server import app, health; assert health()["ok"]; assert app.version == '+repr(config(slot)['version'])],
             cwd=slot,env=env,check=True,timeout=120,**child_flags())
 
-def status(root, phase, message):
-    write_json(state_dir(root)/'status.json',{'phase':phase,'message':message})
+def status(root, phase, message, **extra):
+    write_json(state_dir(root)/'status.json',{'phase':phase,'message':message,**extra})
     print(message,flush=True)
 
-def install(root,data,target,tag=None):
-    old=active(root); d=state_dir(root); slot=None
+
+def status_snapshot(root):
+    try: return read_json(root/'.updates'/'status.json')
+    except (OSError,ValueError): return None
+
+
+def receipts(root):
     try:
-        status(root,'updating','Проверка и скачивание обновления…')
+        result=read_json(root/'.updates'/'receipts.json')
+        return result[-10:] if isinstance(result,list) else []
+    except (OSError,ValueError): return []
+
+
+def installation_info(root,slot,data):
+    return {'install_root':str(root.resolve()),'active_path':str(slot.resolve()),
+            'data_path':str(data.resolve()),'log_path':str(root.resolve()/'.updates'/'server.log')}
+
+
+def program_files(root):
+    result={}
+    for directory, dirs, files in os.walk(root,followlinks=False):
+        directory=Path(directory)
+        dirs[:]=[d for d in dirs if d not in EXCLUDED and not (directory/d).is_symlink()
+                 and (directory!=root or d in ROOT_DIRS)]
+        for filename in files:
+            p=directory/filename; name=p.relative_to(root).as_posix()
+            if allowed_path(name) and not p.is_symlink() and p.is_file(): result[name]=(p.stat().st_size,digest(p))
+    return result
+
+
+def file_changes(old,new):
+    a,b=program_files(old),program_files(new); items=[]; counts={'added':0,'modified':0,'removed':0,'unchanged':0}
+    for name in sorted(a.keys()|b.keys()):
+        kind='added' if name not in a else 'removed' if name not in b else 'unchanged' if a[name]==b[name] else 'modified'
+        counts[kind]+=1
+        if kind!='unchanged': items.append({'path':name,'kind':kind,'before_bytes':a.get(name,(0,''))[0],'after_bytes':b.get(name,(0,''))[0],'before_sha256':a.get(name,(0,''))[1] or None,'after_sha256':b.get(name,(0,''))[1] or None})
+    return {'counts':counts,'files':items}
+
+
+class UpdateProgress:
+    def __init__(self,root,old,target):
+        self.root=root; self.sizes={}; self.started=time.time()
+        self.data={'id':uuid.uuid4().hex,'started_at':self.started,'from':channel_config(old),'target':target,
+                   'stage':'resolve','events':[],'transfers':{},'source_path':str(old.resolve())}
+    def emit(self,stage,message,phase='updating',**extra):
+        self.data.update(extra,stage=stage)
+        self.data['elapsed_seconds']=round(time.time()-self.started,1)
+        self.data['updated_at']=time.time()
+        self.data['events'].append({'stage':stage,'message':message,'at':time.time()})
+        try: status(self.root,phase,message,**self.data)
+        except OSError as exc: print('Не удалось записать статус операции: '+str(exc), file=sys.stderr, flush=True)
+    def download(self,name,n,started=None):
+        elapsed=max(.001,time.monotonic()-started) if started is not None else 0
+        self.data['transfers'][name]={'received':n,'total':self.sizes.get(name),'bytes_per_second':round(n/elapsed) if elapsed else 0}
+        self.data.update(stage='download',asset=name,elapsed_seconds=round(time.time()-self.started,1),updated_at=time.time())
+        try: write_json(state_dir(self.root)/'status.json',{'phase':'updating','message':'Скачивание архива…',**self.data})
+        except OSError: pass  # A transient telemetry failure must not cancel a valid download.
+    def finish(self,phase,message,**extra):
+        self.emit(phase,message,phase,**extra)
+        try:
+            write_json(state_dir(self.root)/'receipts.json',(receipts(self.root)+[{'phase':phase,'message':message,**self.data}])[-10:])
+        except OSError: pass  # Receipt failure must not change the active version.
+
+
+@contextlib.contextmanager
+def progress_bridge(root,token,port=PROGRESS_PORT):
+    """Read-only loopback status while the main API is restarting. No remote access."""
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args): pass
+        def do_GET(self):
+            origin=self.headers.get('Origin'); allowed=('http://127.0.0.1:8765','http://localhost:8765')
+            if self.headers.get('Host') not in (f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}') or (origin and origin not in allowed):
+                self.send_error(403); return
+            if not hmac.compare_digest(self.path, '/api/updates/progress?token='+token): self.send_error(403); return
+            body=json.dumps({'bridge':True,'status':status_snapshot(root)},ensure_ascii=False).encode('utf-8')
+            self.send_response(200); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Cache-Control','no-store')
+            if origin: self.send_header('Access-Control-Allow-Origin',origin); self.send_header('Vary','Origin')
+            self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
+    try: server=ThreadingHTTPServer(('127.0.0.1',port),Handler)
+    except OSError:
+        yield None; return  # normal update remains available if the auxiliary port is busy
+    thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.1},daemon=True); thread.start()
+    try: yield server.server_port
+    finally: server.shutdown(); server.server_close(); thread.join(timeout=2)
+
+
+def install(root,data,target,tag=None):
+    global _progress
+    old=active(root); d=state_dir(root); slot=None; _progress=UpdateProgress(root,old,tag or target)
+    progress=_progress
+    try:
+        progress.emit('resolve','Проверка релиза…')
         rel=preview_release(root,tag) if tag and PREVIEW_TAG.fullmatch(tag) else latest(root)
+        progress.sizes=rel.get('sizes',{}); progress.emit('download','Подготовка скачивания…',notes=rel.get('notes',''),release_url=rel.get('url'),asset_sizes=progress.sizes)
         current=channel_config(old); switching=bool(tag)
         if switching:
             if rel['tag']!=tag or current['tag']==tag: raise ValueError('Release changed or already installed')
@@ -279,10 +378,14 @@ def install(root,data,target,tag=None):
             t=Path(t); used_delta=False
             if DELTA in rel['urls'] and DELTA_CHECKSUM in rel['urls']:
                 try:
-                    apply_delta(checked_download(rel,DELTA,DELTA_CHECKSUM,t),old,slot); used_delta=True
-                except Exception:
+                    delta=checked_download(rel,DELTA,DELTA_CHECKSUM,t); progress.emit('verify','Контрольная сумма пакета изменений подтверждена.')
+                    progress.emit('extract','Восстановление неизменённых и новых файлов…'); apply_delta(delta,old,slot); used_delta=True
+                except Exception as exc:
+                    progress.emit('download','Пакет изменений неприменим. Скачивается полный архив.',fallback_reason=str(exc))
                     shutil.rmtree(slot); slot.mkdir()
-            if not used_delta: unpack(checked_download(rel,ARCHIVE,CHECKSUM,t),slot)
+            if not used_delta:
+                package=checked_download(rel,ARCHIVE,CHECKSUM,t); progress.emit('verify','Контрольная сумма полного архива подтверждена.')
+                progress.emit('extract','Распаковка новой сборки…'); unpack(package,slot)
         c=config(slot); incoming=channel_config(slot)
         if c['repository']!=config(root)['repository'] or c['update_protocol']!=1: raise ValueError('Incompatible package')
         if switching:
@@ -290,19 +393,22 @@ def install(root,data,target,tag=None):
             if not rel['preview'] and c['version']!=rel['version']: raise ValueError('Version mismatch')
         elif c['version']!=target or incoming['preview']: raise ValueError('Incompatible package')
         target=c['version']; target_data=workspace_for(root,data,slot)
-        status(root,'updating','Резервное копирование исследований…')
+        changes=file_changes(old,slot)
+        progress.emit('backup','Резервное копирование исследований…',changes=changes,mode='delta' if used_delta else 'full',**installation_info(root,slot,target_data))
         backup=backup_workspace(root,target_data)
-        status(root,'updating','Установка зависимостей новой версии…')
+        progress.emit('dependencies','Установка зависимостей новой версии…',backup_path=str(backup.resolve()))
         subprocess.run([str(python_for(root,root)),'-m','venv',str(slot/'.venv')],check=True,timeout=300,**child_flags())
         subprocess.run([str(python_for(root,slot)),'-m','pip','install','-r',str(slot/'backend/requirements.txt')],check=True,timeout=1800,**child_flags())
-        status(root,'updating','Проверка новой версии на копии исследований…')
+        progress.emit('preflight','Проверка новой версии на копии исследований…')
         preflight(root,slot,backup)
+        progress.emit('activate','Переключение активной сборки…')
         write_json(d/'active.json',{'active':slot.name,'previous':slot_name(root,old),'backup':str(backup),'delta':used_delta})
     except Exception as e:
         if slot and slot.exists(): shutil.rmtree(slot,ignore_errors=True)
-        status(root,'failed','Обновление не установлено. Старая версия сохранена. '+str(e))
+        progress.finish('failed','Обновление не установлено. Старая версия сохранена. '+str(e),active_path=str(old.resolve()))
         return False
-    status(root,'success','Установлена версия '+target+'. Исследования сохранены; резервная копия: '+str(backup))
+    finally: _progress=None
+    progress.finish('success','Активирована версия '+target+'. Предварительная проверка пройдена; резервная копия: '+str(backup),installed=channel_config(slot))
     return True
 
 def rollback(root,data):
@@ -312,11 +418,19 @@ def rollback(root,data):
     if prev=='root': candidate=root
     elif re.fullmatch(r'slot-[0-9a-f]{32}',prev): candidate=d/'versions'/prev
     else: raise ValueError('No previous version')
-    target_data=workspace_for(root,data,candidate)
-    backup=backup_workspace(root,target_data)
-    preflight(root,candidate,backup)
-    write_json(p,{'active':slot_name(root,candidate),'previous':slot_name(root,old),'backup':str(backup)})
-    status(root,'success','Откат выполнен. Резервная копия: '+str(backup))
+    progress=UpdateProgress(root,old,channel_config(candidate)['tag'])
+    try:
+        target_data=workspace_for(root,data,candidate)
+        progress.emit('backup','Резервное копирование перед откатом…',changes=file_changes(old,candidate),mode='rollback',**installation_info(root,candidate,target_data))
+        backup=backup_workspace(root,target_data)
+        progress.emit('preflight','Проверка предыдущей сборки…',backup_path=str(backup.resolve()))
+        preflight(root,candidate,backup)
+        progress.emit('activate','Возврат к предыдущей сборке…')
+        write_json(p,{'active':slot_name(root,candidate),'previous':slot_name(root,old),'backup':str(backup)})
+    except Exception as exc:
+        progress.finish('failed','Откат не выполнен. Активная сборка сохранена. '+str(exc),active_path=str(old.resolve()))
+        raise
+    progress.finish('success','Откат выполнен. Резервная копия: '+str(backup),installed=channel_config(candidate))
 
 def supervise(root,data,action=None):
     with exclusive(root):
@@ -334,7 +448,7 @@ def supervise(root,data,action=None):
         if action: return
         while True:
             slot=active(root); marker=state_dir(root)/('request-'+uuid.uuid4().hex+'.json')
-            env=os.environ.copy(); env.update(STOBR_DATA_DIR=str(workspace_for(root,data,slot)),STOBR_INSTALL_ROOT=str(root),STOBR_UPDATE_REQUEST=str(marker),STOBR_CHANNELS='1')
+            env=os.environ.copy(); env.update(STOBR_DATA_DIR=str(workspace_for(root,data,slot)),STOBR_INSTALL_ROOT=str(root),STOBR_UPDATE_REQUEST=str(marker),STOBR_CHANNELS='1',STOBR_PROGRESS='1')
             try:
                 kwargs={'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' and env.get('STOBR_HIDDEN')=='1' else {}
                 result=subprocess.run([str(python_for(root,slot)),str(slot/'run.py'),'--serve-only'],cwd=slot,env=env,**kwargs)
@@ -342,7 +456,7 @@ def supervise(root,data,action=None):
             if result.returncode!=0 or not marker.exists(): return
             req=read_json(marker); marker.unlink()
             if req.get('action')=='stop': return
-            install(root,data,req.get('version'),req.get('tag'))
+            with progress_bridge(root,marker.stem): install(root,data,req.get('version'),req.get('tag'))
 
 if __name__=='__main__':
     configure_console()
