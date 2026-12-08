@@ -28,6 +28,13 @@ ROOT_FILES = {'run.py','update_manager.py','version.json','run_windows.bat','run
 ROOT_DIRS = {'backend','frontend','docs','legacy_streamlit','scripts','.github'}
 EXCLUDED = {'.git','.venv','.updates','projects','node_modules','__pycache__','.pytest_cache'}
 
+def configure_console():
+    """Use UTF-8 for text output, even when Windows redirects to a legacy code page."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
+
+
 def read_json(path):
     return json.loads(Path(path).read_text(encoding='utf-8'))
 
@@ -229,5 +236,6 @@ def supervise(root,data,action=None):
             install(root,data,target)
 
 if __name__=='__main__':
+    configure_console()
     parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['update','rollback']); parser.add_argument('--data-dir',default=os.environ.get('STOBR_DATA_DIR',str(ROOT/'projects'))); args=parser.parse_args()
     supervise(ROOT,Path(args.data_dir).resolve(),args.action)

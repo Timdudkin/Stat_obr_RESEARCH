@@ -188,9 +188,18 @@ def test_cli_check_backup_and_restore(tmp_path):
     s, p, d, df = sample(tmp_path)
     cli = Path(__file__).resolve().parents[1] / 'tools' / 'workspace_cli.py'
     def run(*args):
+        # Simulate English Windows redirected streams on every platform.
+        import os
+        env = {**os.environ, 'PYTHONIOENCODING': 'cp1252'}
         return subprocess.run([sys.executable, str(cli), *[str(arg) for arg in args]],
-                              capture_output=True, text=True)
-    assert run('check', '--root', s.root, '--deep').returncode == 0
+                              capture_output=True, encoding='utf-8', env=env)
+    check = run('check', '--root', s.root, '--deep')
+    assert check.returncode == 0, check.stderr
+    assert 'Диагностика:' in check.stdout
+    import json
+    assert json.loads(run('check', '--root', s.root, '--json').stdout)['ok']
+    bad = run('check', '--root', tmp_path / 'missing')
+    assert bad.returncode == 2 and 'Ошибка:' in bad.stderr
     archive = tmp_path / 'via_cli.zip'
     out = run('backup', '--root', s.root, '--output', archive)
     assert out.returncode == 0, out.stderr

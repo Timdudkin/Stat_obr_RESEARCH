@@ -19,6 +19,10 @@ from core.workspace_health import WorkspaceDoctor
 
 
 def main(argv=None) -> int:
+    # JSON and human-readable diagnostics are always UTF-8, including pipes.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
     parser = argparse.ArgumentParser(description='Stat_obr: проверка и резервное копирование проектов')
     actions = parser.add_subparsers(dest='command', required=True)
     check = actions.add_parser('check', help='Неразрушающая диагностика')

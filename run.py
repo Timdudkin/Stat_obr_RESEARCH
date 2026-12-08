@@ -8,6 +8,8 @@ ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'backend'))
 
 def main():
+    from update_manager import configure_console
+    configure_console()
     parser=argparse.ArgumentParser(description='Stat_obr Research Lab — local server')
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--data-dir',default=None)

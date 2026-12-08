@@ -73,3 +73,18 @@ def test_lock(install_root):
 
 def test_backup_rejects_root(install_root):
     with pytest.raises(ValueError):u.backup_workspace(install_root,install_root)
+
+
+def test_updater_console_legacy_codepage(tmp_path):
+    import os
+    import subprocess
+    message = 'Обновление установлено. Исследования сохранены.'
+    result = subprocess.run(
+        [sys.executable, '-c',
+         'import sys; from pathlib import Path; import update_manager as u; '
+         'u.configure_console(); u.status(Path(sys.argv[1]), "success", sys.argv[2])',
+         str(tmp_path), message],
+        cwd=u.ROOT, env={**os.environ, 'PYTHONIOENCODING': 'cp1252'},
+        capture_output=True, encoding='utf-8', check=True)
+    assert result.stdout.strip() == message
+    assert u.read_json(tmp_path / '.updates' / 'status.json')['message'] == message

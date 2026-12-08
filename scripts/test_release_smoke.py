@@ -26,6 +26,8 @@ import update_manager as u
 def running(python, slot, data, version, log):
     env = os.environ.copy()
     env['STOBR_DATA_DIR'] = str(data)
+    # Force the problematic legacy encoding on every OS. The app must handle it.
+    env['PYTHONIOENCODING'] = 'cp1252'
     for key in ('STOBR_UPDATE_REQUEST', 'STOBR_INSTALL_ROOT'):
         env.pop(key, None)
     with log.open('wb') as output:
@@ -36,7 +38,7 @@ def running(python, slot, data, version, log):
                 deadline = time.monotonic() + 90
                 while True:
                     if child.poll() is not None or time.monotonic() > deadline:
-                        raise AssertionError('Packaged server did not start: ' + log.read_text(errors='replace'))
+                        raise AssertionError('Packaged server did not start: ' + log.read_text(encoding='utf-8', errors='replace'))
                     try:
                         response = client.get('/api/health')
                         if response.status_code == 200:
