@@ -104,15 +104,25 @@ def make_docx(result, dataset_name='Набор данных'):
 
 
 def _find_font():
-    # ReportLab's default fonts cannot encode Cyrillic. Check common install paths;
-    # Windows users usually have Arial or DejaVu via their system fonts.
-    paths=['/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-           '/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf',
-           r'C:\Windows\Fonts\arial.ttf',r'C:\Windows\Fonts\DejaVuSans.ttf']
-    paths += [str(Path(os.environ.get('WINDIR', 'C:\\Windows'))/'Fonts'/'arial.ttf')]
+    paths = [
+        '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+        '/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf',
+        '/System/Library/Fonts/Supplemental/Arial.ttf',
+        '/Library/Fonts/Arial.ttf',
+        str(Path.home() / 'Library/Fonts/Arial.ttf'),
+        '/opt/homebrew/share/fonts/DejaVuSans.ttf',
+        '/usr/local/share/fonts/DejaVuSans.ttf',
+        r'C:\Windows\Fonts\arial.ttf',
+        r'C:\Windows\Fonts\DejaVuSans.ttf'
+    ]
     for p in paths:
-        if Path(p).is_file():return p
-    raise RuntimeError('Для экспорта PDF необходим шрифт с поддержкой кириллицы (DejaVu Sans или Arial). Сначала установите его в систему.')
+        if Path(p).is_file():
+            return p
+
+    raise RuntimeError(
+        'Для экспорта PDF необходим шрифт '
+        'DejaVu Sans или Arial.'
+    )
 
 
 def make_pdf(result, dataset_name='Набор данных'):
