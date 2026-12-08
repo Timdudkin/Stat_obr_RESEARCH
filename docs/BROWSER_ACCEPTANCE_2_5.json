@@ -1,0 +1,13 @@
+{
+  "status": "passed",
+  "scenarios": [
+    "education correlation and histogram",
+    "research link and provenance graph",
+    "commerce derived profit and group means",
+    "environment paired comparison and histogram",
+    "mobile 390px"
+  ],
+  "screenshots": 8,
+  "projects": 3,
+  "synthetic_only": true
+}

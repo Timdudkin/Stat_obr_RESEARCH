@@ -1,0 +1,7 @@
+sample_id,site,temperature,humidity,pm25
+E001,North,21.5,48,12.1
+E002,North,22.0,50,11.5
+E003,North,20.9,52,
+E004,South,24.3,45,18.3
+E005,South,23.7,47,17.4
+E006,South,24.1,43,19.0

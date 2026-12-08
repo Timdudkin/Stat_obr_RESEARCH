@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8.0
+# PDF extraction verification used only by optional research report tests
+pymupdf>=1.24

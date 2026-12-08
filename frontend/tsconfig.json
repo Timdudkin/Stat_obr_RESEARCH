@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ES2019", "module": "none", "jsx": "react", "strict": true,
+    "lib": ["ES2019", "DOM"], "skipLibCheck": true,
+    "outFile": "dist/app.js", "noEmitOnError": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "files": ["src/react-shim.d.ts", "src/table-view.tsx", "src/app.tsx"]
+}

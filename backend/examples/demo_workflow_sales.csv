@@ -1,0 +1,7 @@
+order_id,channel,quantity,price,discount
+O001,Online,2,500,0.05
+O002,Store,1,900,0
+O003,Online,3,250,0.10
+O004,Store,2,450,0.05
+O005,Online,1,700,
+O006,Store,4,100,0

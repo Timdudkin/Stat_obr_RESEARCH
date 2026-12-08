@@ -1,0 +1,16 @@
+fastapi>=0.110,<1
+uvicorn>=0.29,<1
+python-multipart>=0.0.9
+pydantic>=2.0
+pandas>=2.2,<3
+numpy>=1.26,<3
+scipy>=1.14,<2
+plotly>=5.20,<7
+rapidfuzz>=3.9,<4
+openpyxl>=3.1,<4
+# xlrd>=2.0; optional: import .xls
+# pyarrow>=18.0; optional: Parquet snapshots
+
+# Research report exports (DOCX / PDF)
+python-docx>=1.1,<2
+reportlab>=4.0,<5
