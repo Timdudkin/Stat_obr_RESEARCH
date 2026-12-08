@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import sqlite3
+import shutil
 import tempfile
 import zipfile
 from uuid import UUID
@@ -135,8 +136,15 @@ class WorkspaceArchive:
                                      compresslevel=6, allowZip64=True) as zf:
                     for name, path in sorted(entries.items()):
                         _entry_name(name)
-                        zf.write(path, arcname=name)
-                        with zf.open(name) as stream:
+                        # Construct the ZIP member directly from its canonical POSIX
+                        # name; ZipInfo.from_file normalizes paths on Windows.
+                        info = zipfile.ZipInfo(name)
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        info.external_attr = 0o100600 << 16
+                        info.file_size = path.stat().st_size
+                        with path.open('rb') as source, zf.open(info, 'w', force_zip64=True) as writer:
+                            shutil.copyfileobj(source, writer, length=1024 * 1024)
+                        with zf.open(info) as stream:
                             digest = sha256()
                             for chunk in iter(lambda: stream.read(1024 * 1024), b''):
                                 digest.update(chunk)
@@ -190,7 +198,7 @@ class WorkspaceArchive:
                 if info.filename != 'manifest.json':
                     # ZIP использует только канонические прямые слэши: разные
                     # имена не должны извлекаться в один и тот же файл.
-                    if info.filename != _entry_name(info.filename):
+                    if info.orig_filename != info.filename or info.filename != _entry_name(info.filename):
                         raise ValueError('Неканонический путь файла внутри ZIP')
             if zf.getinfo('manifest.json').file_size > 4 * 1024 * 1024:
                 raise ValueError('Слишком большой манифест')

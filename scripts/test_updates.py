@@ -33,10 +33,13 @@ def test_versions():
     assert u.version_key('2.9.10')>u.version_key('2.9.9')>u.version_key('2.9.9-rc.2')
     with pytest.raises(ValueError):u.version_key('../bad')
 
-@pytest.mark.parametrize('entry',['../outside','backend/../../outside','projects/study.csv','backend/a.db','frontend\\evil','C:/bad','backend/CON','backend/.env'])
+@pytest.mark.parametrize('entry',['../outside','backend/../../outside','projects/study.csv','backend/a.db','frontend\\evil','C:/bad','backend/CON','backend/.env','backend//evil','backend/./evil'])
 def test_reject_unsafe(tmp_path,entry):
     p=tmp_path/'bad.zip'
-    with zipfile.ZipFile(p,'w') as z:z.writestr(entry,'bad')
+    with zipfile.ZipFile(p,'w') as z:
+        # Preserve the malicious raw spelling on Windows, too.
+        info=zipfile.ZipInfo(entry);info.filename=entry;info.orig_filename=entry
+        z.writestr(info,'bad')
     d=tmp_path/'out';d.mkdir()
     with pytest.raises(ValueError):u.unpack(p,d)
     assert not list(d.iterdir())

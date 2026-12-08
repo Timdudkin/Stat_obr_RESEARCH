@@ -256,3 +256,27 @@ def test_restore_rejects_zip_symlink(tmp_path):
     with pytest.raises(ValueError, match='ссылки'):
         WorkspaceArchive.restore(malicious, tmp_path / 'no_extract')
     assert not (tmp_path / 'no_extract').exists()
+
+
+def test_archive_member_names_are_canonical_during_write(tmp_path, monkeypatch):
+    """Regression: reproduce the Windows orig_filename mismatch on Linux too."""
+    import zipfile
+    from core.project_storage import ProjectStorage
+    from core.workspace_backup import WorkspaceArchive
+    import pandas as pd
+    storage = ProjectStorage(tmp_path / 'source')
+    pid = storage.create_project('ZIP regression')['id']
+    frame = pd.DataFrame({'x': [1, 2]})
+    storage.add_dataset(pid, 'test.csv', frame.to_csv(index=False).encode(), frame)
+    original = zipfile.ZipInfo.from_file
+    def windows_style(path, arcname=None, **kwargs):
+        info = original(path, arcname, **kwargs)
+        info.orig_filename = info.filename.replace('/', '\\')
+        return info
+    monkeypatch.setattr(zipfile.ZipInfo, 'from_file', staticmethod(windows_style))
+    archive = tmp_path / 'backup.zip'
+    WorkspaceArchive(storage).create(archive)
+    with zipfile.ZipFile(archive) as z:
+        assert z.testzip() is None
+        assert all('\\' not in i.orig_filename for i in z.infolist())
+    assert WorkspaceArchive.restore(archive, tmp_path / 'restored')['verified']

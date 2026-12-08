@@ -115,6 +115,7 @@ def _find_font():
         r'C:\Windows\Fonts\arial.ttf',
         r'C:\Windows\Fonts\DejaVuSans.ttf'
     ]
+    paths.append(str(Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts' / 'arial.ttf'))
     for p in paths:
         if Path(p).is_file():
             return p

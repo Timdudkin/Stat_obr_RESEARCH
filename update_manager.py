@@ -89,7 +89,7 @@ def _digest(f):
 
 def allowed_path(name):
     parts = PurePosixPath(name).parts
-    if not parts or name.startswith('/') or '\\' in name or ':' in name or any(p in EXCLUDED or p in ('.','..') or p.endswith(('.', ' ')) for p in parts): return False
+    if not parts or str(PurePosixPath(name)) != name or name.startswith('/') or '\\' in name or ':' in name or any(p in EXCLUDED or p in ('.','..') or p.endswith(('.', ' ')) for p in parts): return False
     if any(re.fullmatch(r'(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?', p, re.I) for p in parts): return False
     if any(p.lower().endswith(('.db','.sqlite','.sqlite3','.parquet','.pyc','.bak','.pem','.key')) or p.startswith('.env') for p in parts): return False
     return (len(parts)==1 and parts[0] in ROOT_FILES) or parts[0] in ROOT_DIRS
@@ -99,7 +99,7 @@ def unpack(archive,destination):
     with zipfile.ZipFile(archive) as z:
         for info in z.infolist():
             name=info.filename.rstrip('/'); key=name.casefold()
-            if not allowed_path(name) or key in seen or stat.S_ISLNK(info.external_attr>>16): raise ValueError(f'Unsafe package entry: {name}')
+            if info.orig_filename != info.filename or not allowed_path(name) or key in seen or stat.S_ISLNK(info.external_attr>>16): raise ValueError(f'Unsafe package entry: {name}')
             seen.add(key); expanded+=info.file_size
             if expanded>MAX_EXPANDED or len(seen)>10000: raise ValueError('Expanded package too large')
             path=destination.joinpath(*PurePosixPath(name).parts)
