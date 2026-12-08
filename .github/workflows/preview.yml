@@ -1,0 +1,103 @@
+name: Build branch preview
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Reviewed branch, e.g. feature/regression'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  resolve:
+    if: ${{ github.actor == github.repository_owner && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.ref.outputs.sha }}
+      tag: ${{ steps.ref.outputs.tag }}
+    steps:
+      - id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          python - <<'PY'
+          import os,re,hashlib,subprocess,urllib.parse
+          b=os.environ['BRANCH']
+          if not re.fullmatch(r'(feature|fix|refactor|experiment|docs|preview)/[A-Za-z0-9][A-Za-z0-9._/-]{0,100}',b): raise SystemExit('Invalid branch')
+          endpoint='repos/'+os.environ['GITHUB_REPOSITORY']+'/git/ref/heads/'+urllib.parse.quote(b,safe='/')
+          sha=subprocess.check_output(['gh','api',endpoint,'--jq','.object.sha'],text=True).strip()
+          if not re.fullmatch('[0-9a-f]{40}',sha):raise SystemExit('Invalid SHA')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('sha='+sha+'\ntag=preview-'+hashlib.sha256(b.encode()).hexdigest()[:12]+'-'+sha+'\n')
+          PY
+  verify:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install -r backend/requirements-dev.txt
+      - run: python -m pip check
+      - run: npm install --no-audit --no-fund && npm run build
+        working-directory: frontend
+        shell: bash
+      - run: python -m pytest backend/tests scripts/test_updates.py
+      - name: Mark and package immutable branch revision
+        env:
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          python scripts/mark_preview.py "$BRANCH" "$SHA"
+          python scripts/package_release.py --tag "$TAG"
+      - run: python -m pytest scripts/test_release_smoke.py -v
+      - name: Optional differential archive against latest stable
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p previous-release
+          if gh release download --repo "$GITHUB_REPOSITORY" --pattern 'Stat_obr_Research_Lab.zip*' --dir previous-release && (cd previous-release && sha256sum --check Stat_obr_Research_Lab.zip.sha256); then
+            python scripts/build_delta.py previous-release/Stat_obr_Research_Lab.zip release/Stat_obr_Research_Lab.zip
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        with:
+          name: verified-preview
+          path: |
+            release/Stat_obr_Research_Lab.zip*
+            release/Stat_obr_delta.zip*
+          if-no-files-found: error
+  publish:
+    needs: [resolve, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-preview
+          path: release
+      - name: Publish prerelease only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          (cd release && sha256sum --check Stat_obr_Research_Lab.zip.sha256)
+          if [ -f release/Stat_obr_delta.zip ]; then (cd release && sha256sum --check Stat_obr_delta.zip.sha256); fi
+          gh release create "$TAG" release/*.zip release/*.sha256 --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Preview: $BRANCH" --notes "Reviewed branch $BRANCH at $SHA. Experimental, separate research workspace." --prerelease --latest=false

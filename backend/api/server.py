@@ -8,6 +8,7 @@ import html
 import io
 import json
 import os
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -57,6 +58,7 @@ from modules.group_builder import group_mask
 from modules.pathology_analysis import audit_encodings, compare_levels
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
 DATA_ROOT = Path(os.environ.get('STOBR_DATA_DIR', str(ROOT / 'projects'))).resolve()
 STATIC_ROOT = ROOT / 'frontend' / 'dist'
 MAX_FILE = 30 * 1024 * 1024
@@ -219,7 +221,8 @@ def status(pid: str, did: str):
 def updates_status():
     root = Path(os.environ.get('STOBR_INSTALL_ROOT', str(ROOT)))
     state = root / '.updates' / 'status.json'
-    return {'version': app.version, 'enabled': bool(os.environ.get('STOBR_UPDATE_REQUEST') and getattr(app.state, 'request_shutdown', None)),
+    import update_manager as updater
+    return {'version': app.version, **updater.channel_config(ROOT), 'channels_enabled': os.environ.get('STOBR_CHANNELS') == '1', 'hidden': os.environ.get('STOBR_HIDDEN') == '1', 'enabled': bool(os.environ.get('STOBR_UPDATE_REQUEST') and getattr(app.state, 'request_shutdown', None)),
             'status': json.loads(state.read_text(encoding='utf-8')) if state.is_file() else None}
 
 @app.get('/api/updates/check')
@@ -232,6 +235,33 @@ def updates_check():
         return {'current': app.version, 'latest': release['version'], 'available': updater.version_key(release['version']) > updater.version_key(app.version), 'notes': release['notes'], 'url': release['url']}
     except Exception as exc:
         raise HTTPException(503, 'Не удалось проверить релиз GitHub: ' + str(exc)) from exc
+
+@app.get('/api/updates/channels')
+def updates_channels():
+    import update_manager as updater
+    try:
+        root=Path(os.environ.get('STOBR_INSTALL_ROOT',str(ROOT)))
+        return {'channels':[{k:v for k,v in item.items() if k!='urls'} for item in updater.channels(root)]}
+    except Exception as exc:
+        raise HTTPException(503,'Не удалось получить список сборок: '+str(exc)) from exc
+
+@app.post('/api/updates/switch')
+def updates_switch(request: Request, body: dict = Body(...)):
+    import update_manager as updater
+    import re
+    marker=os.environ.get('STOBR_UPDATE_REQUEST'); shutdown=getattr(app.state,'request_shutdown',None)
+    if request.headers.get('origin') not in ('http://127.0.0.1:8765','http://localhost:8765'): raise HTTPException(403,'Требуется локальный интерфейс')
+    if os.environ.get('STOBR_CHANNELS')!='1' or not marker or not shutdown: raise HTTPException(409,'Требуется новая чистая установка программы')
+    tag=body.get('tag'); action=body.get('action','switch')
+    if action not in ('switch','stop'): raise HTTPException(400,'Некорректное действие')
+    if action=='switch':
+        if not isinstance(tag,str) or not (updater.PREVIEW_TAG.fullmatch(tag) or re.fullmatch(r'v\d+\.\d+\.\d+',tag)): raise HTTPException(400,'Некорректный релиз')
+        if tag==updater.channel_config(ROOT)['tag']: raise HTTPException(400,'Сборка уже установлена')
+    try:
+        with open(marker,'x',encoding='utf-8') as f: json.dump({'action':action,'tag':tag},f)
+        if action=='switch': updater.write_json(Path(marker).parent/'status.json',{'phase':'updating','message':'Переключение сборки…'})
+    except FileExistsError: raise HTTPException(409,'Операция уже запрошена')
+    return JSONResponse({'accepted':True},background=BackgroundTask(shutdown))
 
 @app.post('/api/updates/install')
 def updates_install(request: Request, body: dict = Body(...)):
