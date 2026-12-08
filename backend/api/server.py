@@ -220,10 +220,10 @@ def status(pid: str, did: str):
 @app.get('/api/updates/status')
 def updates_status():
     root = Path(os.environ.get('STOBR_INSTALL_ROOT', str(ROOT)))
-    state = root / '.updates' / 'status.json'
     import update_manager as updater
     return {'version': app.version, **updater.channel_config(ROOT), 'channels_enabled': os.environ.get('STOBR_CHANNELS') == '1', 'hidden': os.environ.get('STOBR_HIDDEN') == '1', 'enabled': bool(os.environ.get('STOBR_UPDATE_REQUEST') and getattr(app.state, 'request_shutdown', None)),
-            'status': json.loads(state.read_text(encoding='utf-8')) if state.is_file() else None}
+            'progress_enabled':os.environ.get('STOBR_PROGRESS')=='1', 'progress_token':Path(os.environ.get('STOBR_UPDATE_REQUEST','')).stem if os.environ.get('STOBR_PROGRESS')=='1' else None, 'installation':updater.installation_info(root,ROOT,DATA_ROOT), 'receipts':updater.receipts(root),
+            'status':updater.status_snapshot(root)}
 
 @app.get('/api/updates/check')
 def updates_check():
@@ -232,7 +232,7 @@ def updates_check():
     import update_manager as updater
     try:
         release = updater.latest(Path(os.environ.get('STOBR_INSTALL_ROOT', str(ROOT))))
-        return {'current': app.version, 'latest': release['version'], 'available': updater.version_key(release['version']) > updater.version_key(app.version), 'notes': release['notes'], 'url': release['url']}
+        return {'current': app.version, 'latest': release['version'], 'available': updater.version_key(release['version']) > updater.version_key(app.version), 'notes': release['notes'], 'url': release['url'], 'sizes':release.get('sizes',{}), 'published_at':release.get('published_at')}
     except Exception as exc:
         raise HTTPException(503, 'Не удалось проверить релиз GitHub: ' + str(exc)) from exc
 
