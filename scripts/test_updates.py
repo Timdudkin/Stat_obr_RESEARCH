@@ -88,3 +88,40 @@ def test_updater_console_legacy_codepage(tmp_path):
         capture_output=True, encoding='utf-8', check=True)
     assert result.stdout.strip() == message
     assert u.read_json(tmp_path / '.updates' / 'status.json')['message'] == message
+
+
+def test_delta_exact_and_modified_base(tmp_path,install_root):
+    from scripts.build_delta import build
+    old=make_package(tmp_path,'2.9.4'); base=tmp_path/'base';base.mkdir();u.unpack(old,base)
+    old.rename(tmp_path/'old.zip');new=make_package(tmp_path,'2.9.5')
+    # Large unchanged asset makes the differential archive smaller.
+    for p in [tmp_path/'old.zip',new]:
+        with zipfile.ZipFile(p,'a') as z:z.writestr('frontend/dist/big.bin',bytes(range(256))*4096)
+    (base/'frontend/dist/big.bin').write_bytes(bytes(range(256))*4096)
+    out=tmp_path/'delta';assert build(tmp_path/'old.zip',new,out)
+    dest=tmp_path/'dest';dest.mkdir();u.apply_delta(out/u.DELTA,base,dest)
+    expected=tmp_path/'expected';expected.mkdir();u.unpack(new,expected)
+    assert {p.relative_to(dest).as_posix():u.digest(p) for p in dest.rglob('*') if p.is_file()}=={p.relative_to(expected).as_posix():u.digest(p) for p in expected.rglob('*') if p.is_file()}
+    (base/'run.py').write_text('modified');bad=tmp_path/'bad';bad.mkdir()
+    with pytest.raises(ValueError):u.apply_delta(out/u.DELTA,base,bad)
+
+
+def test_preview_isolated_and_return_to_stable(tmp_path,install_root,monkeypatch):
+    import hashlib
+    root=install_root;data=root/'projects';branch='feature/demo';tag='preview-'+hashlib.sha256(branch.encode()).hexdigest()[:12]+'-'+'a'*40
+    p=make_package(tmp_path,'2.9.4');q=tmp_path/'preview.zip'
+    with zipfile.ZipFile(p) as src,zipfile.ZipFile(q,'w') as z:
+        for name in src.namelist():
+            z.writestr(name,json.dumps({'version':'2.9.4','repository':'owner/repo','update_protocol':1,'preview':True,'branch':branch,'release_tag':tag}) if name=='version.json' else src.read(name))
+    mock_download(monkeypatch,q)
+    monkeypatch.setattr(u,'preview_release',lambda root,tag:{'tag':tag,'version':None,'branch':branch,'preview':True,'urls':{u.ARCHIVE:'zip',u.CHECKSUM:'sum'}})
+    assert u.install(root,data,None,tag)
+    slot=u.active(root);isolated=u.workspace_for(root,data,slot);assert isolated!=data
+    isolated.mkdir(parents=True);(isolated/'preview.csv').write_text('test')
+    u.rollback(root,data);assert u.active(root)==root and not (data/'preview.csv').exists()
+    assert (data/'study.csv').read_text()=='x\n1\n'
+
+
+def test_preview_metadata_rejects_mismatched_branch(install_root):
+    tag='preview-'+'a'*12+'-'+'b'*40
+    with pytest.raises(ValueError):u.release_info(install_root,{'tag_name':tag,'name':'Preview: feature/demo','prerelease':True},True)

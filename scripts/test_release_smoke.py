@@ -82,7 +82,8 @@ def test_packaged_upgrade_and_rollback(monkeypatch):
         # updater without claiming compatibility with every historical version.
         major, minor, patch = map(int, target.split('.'))
         previous = f'{major}.{minor}.{patch-1}' if patch else f'{major}.{minor-1}.999' if minor else f'{major-1}.999.999'
-        u.write_json(root / 'version.json', {**cfg, 'version': previous})
+        preview=bool(cfg.get('preview')); tag=cfg.get('release_tag')
+        u.write_json(root / 'version.json', {k:v for k,v in {**cfg, 'version': previous}.items() if k not in ('branch','release_tag','preview')})
         data = root / 'projects'; data.mkdir()
         log = Path(directory) / 'server.log'
         with running(sys.executable, root, data, previous, log) as client:
@@ -91,7 +92,9 @@ def test_packaged_upgrade_and_rollback(monkeypatch):
             table_url = f'/api/projects/{pid}/datasets/{did}/table'
             original = checked(client.get(table_url))['rows']
             assert len(original) == 2
-        monkeypatch.setattr(u, 'latest', lambda root: {'version':target,'urls':{u.ARCHIVE:'local-zip',u.CHECKSUM:'local-sha'}})
+        rel={'version':target,'tag':tag or 'v'+target,'branch':cfg.get('branch','main'),'preview':preview,'urls':{u.ARCHIVE:'local-zip',u.CHECKSUM:'local-sha'}}
+        monkeypatch.setattr(u, 'latest', lambda root: rel)
+        monkeypatch.setattr(u, 'preview_release', lambda root,tag: rel)
         def download(url, path, limit):
             source = package if url == 'local-zip' else release / u.CHECKSUM
             assert source.stat().st_size <= limit
@@ -110,16 +113,21 @@ def test_packaged_upgrade_and_rollback(monkeypatch):
                     return subprocess.CompletedProcess(args, 0)
                 return real_run(args, *a, **kw)
             monkeypatch.setattr(u.subprocess, 'run', offline_run)
-        assert u.install(root, data, target)
+        assert u.install(root, data, target,tag if preview else None)
         slot = u.active(root)
         assert slot != root and u.config(slot)['version'] == target
         backup = Path(u.read_json(root/'.updates'/'active.json')['backup'])
-        assert (backup/'projects'/'workspace.sqlite3').is_file()
-        with running(u.python_for(root,slot), slot, data, target, log) as client:
-            assert checked(client.get(table_url))['rows'] == original
+        slot_data=u.workspace_for(root,data,slot)
+        assert (backup/'projects'/'workspace.sqlite3').is_file() == (not preview)
+        with running(u.python_for(root,slot), slot, slot_data, target, log) as client:
+            if preview:
+                assert client.get(table_url).status_code==404
+                assert checked(client.get('/api/updates/status'))['branch']==cfg['branch']
+            else: assert checked(client.get(table_url))['rows'] == original
             extra = checked(client.post('/api/projects', json={'name':'Created after update'}))['id']
         u.rollback(root,data)
         assert u.active(root) == root
         with running(sys.executable, root, data, previous, log) as client:
             assert checked(client.get(table_url))['rows'] == original
-            assert checked(client.get(f'/api/projects/{extra}'))['project']['name'] == 'Created after update'
+            if preview: assert client.get(f'/api/projects/{extra}').status_code==404
+            else: assert checked(client.get(f'/api/projects/{extra}'))['project']['name'] == 'Created after update'

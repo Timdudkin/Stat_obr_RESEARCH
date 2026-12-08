@@ -8,7 +8,7 @@ from update_manager import ARCHIVE,CHECKSUM,allowed_path,digest,config
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--output',default='release');p.add_argument('--tag');a=p.parse_args()
-    if a.tag and a.tag!='v'+config(ROOT)['version']: raise SystemExit('Tag does not match version.json')
+    if a.tag and a.tag!=config(ROOT).get('release_tag','v'+config(ROOT)['version']): raise SystemExit('Tag does not match version.json')
     out=Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
     with zipfile.ZipFile(out/ARCHIVE,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
         for path in sorted(ROOT.rglob('*')):

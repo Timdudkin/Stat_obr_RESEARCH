@@ -1,6 +1,6 @@
 {
   "name": "statobr-research-lab",
-  "version": "2.9.6",
+  "version": "2.10.0",
   "private": true,
   "description": "Offline-buildable React+TypeScript local research workspace",
   "scripts": {

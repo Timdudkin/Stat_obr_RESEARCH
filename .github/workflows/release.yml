@@ -1,5 +1,7 @@
 name: Build and publish release
 on:
+  pull_request:
+    branches: [main]
   push:
     tags: ['v*']
   workflow_dispatch:
@@ -11,7 +13,33 @@ on:
 permissions:
   contents: read
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      tag: ${{ steps.commit.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: commit
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$sha" origin/main
+          if [ "$GITHUB_EVENT_NAME" = push ]; then test "$sha" = "$(git rev-parse HEAD)"; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
   verify:
+    needs: resolve
     strategy:
       fail-fast: false
       matrix:
@@ -20,7 +48,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -38,12 +67,23 @@ jobs:
       - name: Build release archive
         if: ${{ !cancelled() }}
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: python scripts/package_release.py --tag "$TAG"
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then python scripts/package_release.py; else python scripts/package_release.py --tag "$TAG"; fi
         shell: bash
       - name: Packaged server, upgrade and rollback
         if: ${{ !cancelled() }}
         run: python -m pytest scripts/test_release_smoke.py -v
+      - name: Build optional differential package
+        if: ${{ success() && matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p previous-release
+          if gh release download --repo "$GITHUB_REPOSITORY" --pattern 'Stat_obr_Research_Lab.zip*' --dir previous-release && (cd previous-release && sha256sum --check Stat_obr_Research_Lab.zip.sha256); then
+            python scripts/build_delta.py previous-release/Stat_obr_Research_Lab.zip release/Stat_obr_Research_Lab.zip
+          fi
       - name: Retain tested Ubuntu package
         if: ${{ success() && matrix.os == 'ubuntu-latest' }}
         uses: actions/upload-artifact@v4
@@ -52,16 +92,26 @@ jobs:
           path: |
             release/Stat_obr_Research_Lab.zip
             release/Stat_obr_Research_Lab.zip.sha256
+            release/Stat_obr_delta.zip*
           if-no-files-found: error
   release:
-    needs: verify
+    if: ${{ github.event_name != 'pull_request' && github.actor == github.repository_owner }}
+    needs: [resolve, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require tag commit in main
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
       - uses: actions/download-artifact@v4
         with:
           name: verified-release
@@ -72,5 +122,7 @@ jobs:
       - name: Publish release (never overwrite an existing release)
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: gh release create "$TAG" release/Stat_obr_Research_Lab.zip release/Stat_obr_Research_Lab.zip.sha256 --verify-tag --generate-notes --latest
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          if [ -f release/Stat_obr_delta.zip ]; then (cd release && sha256sum --check Stat_obr_delta.zip.sha256); fi
+          gh release create "$TAG" release/*.zip release/*.sha256 --verify-tag --generate-notes --latest

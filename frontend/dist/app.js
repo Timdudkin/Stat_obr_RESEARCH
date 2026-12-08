@@ -3019,14 +3019,21 @@ class ImportDialog extends React.Component {
 class UpdatePanel extends React.Component {
     constructor() {
         super(...arguments);
-        this.state = { current: '', latest: '', available: false, enabled: false, busy: false, message: '', notes: '' };
+        this.state = { current: '', tag: '', branch: 'main', preview: false, channelsEnabled: false, enabled: false, hidden: false, busy: false, message: '', channels: [], selected: '', latest: '', available: false, notes: '' };
     }
-    componentDidMount() { api('/api/updates/status').then(r => { var _a; return this.setState({ current: r.version, enabled: r.enabled, message: ((_a = r.status) === null || _a === void 0 ? void 0 : _a.message) || '' }); }).catch(() => { }); }
+    componentDidMount() { api('/api/updates/status').then(r => { var _a; return this.setState({ current: r.version, tag: r.tag || 'v' + r.version, branch: r.branch || 'main', preview: r.preview, channelsEnabled: r.channels_enabled, enabled: r.enabled, hidden: r.hidden, message: ((_a = r.status) === null || _a === void 0 ? void 0 : _a.message) || '' }); }).catch(() => { }); }
     componentWillUnmount() { if (this.timer !== undefined)
         window.clearTimeout(this.timer); }
     async check() { this.setState({ busy: true, message: 'Проверка GitHub…' }); try {
-        const r = await api('/api/updates/check');
-        this.setState({ current: r.current, latest: r.latest, available: r.available, notes: r.notes, message: r.available ? 'Доступна новая версия.' : 'Установлена актуальная версия.' });
+        if (this.state.channelsEnabled) {
+            const r = await api('/api/updates/channels');
+            const selected = r.channels.find((c) => c.branch === this.state.branch) || r.channels[0];
+            this.setState({ channels: r.channels, selected: (selected === null || selected === void 0 ? void 0 : selected.tag) || '', message: 'Доступны проверенные сборки.' });
+        }
+        else {
+            const r = await api('/api/updates/check');
+            this.setState({ latest: r.latest, available: r.available, notes: r.notes, message: r.available ? 'Доступна новая версия.' : 'Установлена актуальная версия.' });
+        }
     }
     catch (e) {
         this.setState({ message: String(e) });
@@ -3035,21 +3042,25 @@ class UpdatePanel extends React.Component {
         this.setState({ busy: false });
     } }
     async install() {
-        if (!window.confirm('Сохраните незавершённые правки и закройте другие вкладки приложения. Сервер перезапустится. Продолжить?'))
+        const s = this.state;
+        const chosen = s.channels.find((c) => c.tag === s.selected);
+        if (!window.confirm(((chosen === null || chosen === void 0 ? void 0 : chosen.preview) ? 'Экспериментальная сборка использует отдельную папку исследований. Не используйте её для критичных данных. ' : '') + 'Сохраните правки и закройте другие вкладки. Сервер перезапустится. Продолжить?'))
             return;
-        this.setState({ busy: true, message: 'Установка обновления. Не закрывайте окно запуска программы.' });
+        this.setState({ busy: true, message: 'Скачивание и проверка сборки…' });
         try {
-            await api('/api/updates/install', 'POST', { version: this.state.latest });
+            if (s.channelsEnabled)
+                await api('/api/updates/switch', 'POST', { tag: s.selected });
+            else
+                await api('/api/updates/install', 'POST', { version: s.latest });
         }
         catch (e) {
             this.setState({ busy: false, message: String(e) });
             return;
         }
-        const previous = this.state.current;
         const started = Date.now();
         const poll = async () => { var _a; try {
             const r = await api('/api/updates/status');
-            if (r.version !== previous) {
+            if ((r.tag || 'v' + r.version) !== s.tag) {
                 window.location.reload();
                 return;
             }
@@ -3058,28 +3069,45 @@ class UpdatePanel extends React.Component {
                 return;
             }
         }
-        catch { } this.timer = window.setTimeout(poll, 2500); };
+        catch { } if (Date.now() - started > 45 * 60 * 1000) {
+            this.setState({ busy: false, message: 'Проверьте журнал запуска сервера.' });
+            return;
+        } this.timer = window.setTimeout(poll, 2500); };
         this.timer = window.setTimeout(poll, 3000);
     }
-    render() { const s = this.state; return React.createElement("details", { className: "panel update-panel" },
+    async stop() { if (!window.confirm('Остановить локальный сервер? Сохраните изменения.'))
+        return; try {
+        await api('/api/updates/switch', 'POST', { action: 'stop' });
+        this.setState({ busy: true, message: 'Сервер остановлен. Закройте вкладку.' });
+    }
+    catch (e) {
+        this.setState({ message: String(e) });
+    } }
+    render() { const s = this.state; const chosen = s.channels.find((c) => c.tag === s.selected); return React.createElement("details", { className: "panel update-panel" },
         React.createElement("summary", null,
-            "\u041E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B ",
-            s.current ? '· ' + s.current : ''),
+            "\u0412\u0435\u0440\u0441\u0438\u0438 \u0438 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F ",
+            s.current ? '· ' + s.current : '',
+            s.preview ? ' · ' + s.branch + ' (эксперимент)' : ''),
         React.createElement("div", { className: "update-panel-body" },
-            React.createElement("p", { className: "text-note" }, "\u041E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u044E\u0442\u0441\u044F \u0438\u0437 GitHub Releases. \u0418\u0441\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u043D\u0438\u044F \u043E\u0441\u0442\u0430\u044E\u0442\u0441\u044F \u0432 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u043E\u0439 \u043F\u0430\u043F\u043A\u0435."),
+            React.createElement("p", { className: "text-note" }, "\u0421\u0442\u0430\u0431\u0438\u043B\u044C\u043D\u0430\u044F \u0432\u0435\u0440\u0441\u0438\u044F \u0438 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043D\u044B\u0435 \u0441\u0431\u043E\u0440\u043A\u0438 \u0432\u0435\u0442\u043E\u043A. \u042D\u043A\u0441\u043F\u0435\u0440\u0438\u043C\u0435\u043D\u0442\u0430\u043B\u044C\u043D\u044B\u0435 \u0432\u0435\u0442\u043A\u0438 \u0438\u043C\u0435\u044E\u0442 \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u044B\u0435 \u0438\u0441\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u043D\u0438\u044F. \u041D\u0435\u0438\u0437\u043C\u0435\u043D\u0451\u043D\u043D\u044B\u0435 \u0444\u0430\u0439\u043B\u044B \u043F\u0435\u0440\u0435\u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u044E\u0442\u0441\u044F \u043F\u0440\u0438 \u043D\u0430\u043B\u0438\u0447\u0438\u0438 \u0441\u043E\u0432\u043C\u0435\u0441\u0442\u0438\u043C\u043E\u0433\u043E \u043F\u0430\u043A\u0435\u0442\u0430 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439."),
+            !s.channelsEnabled ? React.createElement("p", null, "\u0414\u043B\u044F \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F \u0432\u0435\u0442\u043E\u043A \u043D\u0443\u0436\u043D\u0430 \u043D\u043E\u0432\u0430\u044F \u0447\u0438\u0441\u0442\u0430\u044F \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0430 2.10.0 \u0438\u043B\u0438 \u043D\u043E\u0432\u0435\u0435. \u041E\u0431\u044B\u0447\u043D\u044B\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u043E\u0441\u0442\u0430\u044E\u0442\u0441\u044F \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B.") : null,
             React.createElement("div", { className: "form-actions" },
                 React.createElement("button", { className: "btn secondary", disabled: s.busy, onClick: () => this.check() },
                     React.createElement(I, { n: "refresh", size: 16 }),
-                    " \u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F"),
-                s.available ? React.createElement("button", { className: "btn primary", disabled: s.busy || !s.enabled, onClick: () => this.install() },
+                    " \u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0441\u0431\u043E\u0440\u043A\u0438"),
+                s.channels.length ? React.createElement("select", { "aria-label": "\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0435 \u0441\u0431\u043E\u0440\u043A\u0438", value: s.selected, disabled: s.busy, onChange: (e) => this.setState({ selected: e.target.value }) }, s.channels.map((c) => React.createElement("option", { key: c.tag, value: c.tag }, c.preview ? c.branch + ' · ' + c.tag.slice(-7) : 'Стабильная ' + c.version))) : null,
+                (s.channelsEnabled ? chosen && s.selected !== s.tag : s.available) ? React.createElement("button", { className: "btn primary", disabled: s.busy || !s.enabled, onClick: () => this.install() },
                     React.createElement(I, { n: "download", size: 16 }),
-                    " \u0423\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C ",
-                    s.latest) : null),
-            s.available && !s.enabled ? React.createElement("p", null, "\u0417\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u0435 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u0443 \u0447\u0435\u0440\u0435\u0437 run_windows.bat \u0438\u043B\u0438 run_linux_macos.sh.") : null,
+                    " \u0423\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u0443\u044E \u0441\u0431\u043E\u0440\u043A\u0443") : null,
+                s.channelsEnabled && s.enabled ? React.createElement("button", { className: "btn secondary", disabled: s.busy, onClick: () => this.stop() }, "\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0435\u0440\u0432\u0435\u0440") : null),
+            s.preview ? React.createElement("p", { role: "alert" },
+                "\u042D\u043A\u0441\u043F\u0435\u0440\u0438\u043C\u0435\u043D\u0442\u0430\u043B\u044C\u043D\u0430\u044F \u0432\u0435\u0442\u043A\u0430: ",
+                s.branch,
+                ". \u0414\u0430\u043D\u043D\u044B\u0435 \u043E\u0441\u043D\u043E\u0432\u043D\u043E\u0439 \u0432\u0435\u0440\u0441\u0438\u0438 \u043D\u0435 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u044B.") : null,
             s.message ? React.createElement("p", { role: "status" }, s.message) : null,
-            s.available && s.notes ? React.createElement("details", null,
-                React.createElement("summary", null, "\u0427\u0442\u043E \u043D\u043E\u0432\u043E\u0433\u043E"),
-                React.createElement("p", { style: { whiteSpace: 'pre-wrap' } }, s.notes)) : null)); }
+            ((chosen === null || chosen === void 0 ? void 0 : chosen.notes) || s.notes) ? React.createElement("details", null,
+                React.createElement("summary", null, "\u041E\u043F\u0438\u0441\u0430\u043D\u0438\u0435 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439"),
+                React.createElement("p", { style: { whiteSpace: 'pre-wrap' } }, (chosen === null || chosen === void 0 ? void 0 : chosen.notes) || s.notes)) : null)); }
 }
 class App extends React.Component {
     constructor(props) {
