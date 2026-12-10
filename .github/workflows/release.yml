@@ -112,6 +112,13 @@ jobs:
         working-directory: frontend
       - name: Backend and updater tests
         run: python scripts/ci_parallel.py --workers ${{ matrix.os == 'windows-latest' && '2' || '1' }}
+      - name: Cloud browser regression (HTTPS, real API)
+        if: ${{ success() && matrix.os == 'ubuntu-latest' && hashFiles('cloud_web.py') != '' }}
+        shell: bash
+        run: |
+          python -m pip install playwright
+          python -m playwright install chromium
+          python frontend/tests/cloud_alpha_browser.py
       - name: Build release archive
         if: ${{ !cancelled() }}
         env:

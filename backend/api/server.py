@@ -62,26 +62,88 @@ if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
 DATA_ROOT = Path(os.environ.get('STOBR_DATA_DIR', str(ROOT / 'projects'))).resolve()
 STATIC_ROOT = ROOT / 'frontend' / 'dist'
 MAX_FILE = 30 * 1024 * 1024
-storage = ProjectStorage(DATA_ROOT)
-projects = ProjectManager(storage)
-datasets = DatasetManager(storage)
-operations = OperationManager(storage)
-editor = ControlledCellEditor(storage)
-lineage = RowLineage(storage)
-identity = IdentityManager(storage)
-matching = ProjectMatching(storage)
-research = ResearchManager(storage)
-studies = StudyManager(storage)
-research_core = ResearchCore(storage)
-statistical_design = StatisticalDesignEngine(storage)
-paired = LongitudinalManager(storage)
-repeated = RepeatedVisitsManager(storage)
-dictionary = DataDictionary(storage)
-workflow_studio = WorkflowStudio(storage)
-descriptive_studio = DescriptiveStudio(storage)
+# Local mode retains the same managers. Cloud mode binds a complete workspace
+# to each request; no mutable process-global data path or user identity.
+from contextvars import ContextVar
+from types import SimpleNamespace
+
+CLOUD_MODE = os.environ.get('STOBR_CLOUD_MODE') == '1'
+workspace_context = ContextVar('statobr_workspace', default=None)
+
+
+def create_workspace(root):
+    storage = ProjectStorage(root)
+    projects = ProjectManager(storage)
+    datasets = DatasetManager(storage)
+    operations = OperationManager(storage)
+    editor = ControlledCellEditor(storage)
+    lineage = RowLineage(storage)
+    identity = IdentityManager(storage)
+    matching = ProjectMatching(storage)
+    research = ResearchManager(storage)
+    studies = StudyManager(storage)
+    research_core = ResearchCore(storage)
+    statistical_design = StatisticalDesignEngine(storage)
+    paired = LongitudinalManager(storage)
+    repeated = RepeatedVisitsManager(storage)
+    dictionary = DataDictionary(storage)
+    workflow_studio = WorkflowStudio(storage)
+    descriptive_studio = DescriptiveStudio(storage)
+    return SimpleNamespace(storage=storage, projects=projects, datasets=datasets, operations=operations, editor=editor, lineage=lineage, identity=identity, matching=matching, research=research, studies=studies, research_core=research_core, statistical_design=statistical_design, paired=paired, repeated=repeated, dictionary=dictionary, workflow_studio=workflow_studio, descriptive_studio=descriptive_studio)
+
+
+class _WorkspaceProxy:
+    def __init__(self, name):
+        self.name = name
+
+    def __getattr__(self, name):
+        current = workspace_context.get()
+        if current is None:
+            raise RuntimeError("Cloud workspace context is missing")
+        return getattr(getattr(current, self.name), name)
+
+
+if CLOUD_MODE:
+    storage = _WorkspaceProxy('storage')
+    projects = _WorkspaceProxy('projects')
+    datasets = _WorkspaceProxy('datasets')
+    operations = _WorkspaceProxy('operations')
+    editor = _WorkspaceProxy('editor')
+    lineage = _WorkspaceProxy('lineage')
+    identity = _WorkspaceProxy('identity')
+    matching = _WorkspaceProxy('matching')
+    research = _WorkspaceProxy('research')
+    studies = _WorkspaceProxy('studies')
+    research_core = _WorkspaceProxy('research_core')
+    statistical_design = _WorkspaceProxy('statistical_design')
+    paired = _WorkspaceProxy('paired')
+    repeated = _WorkspaceProxy('repeated')
+    dictionary = _WorkspaceProxy('dictionary')
+    workflow_studio = _WorkspaceProxy('workflow_studio')
+    descriptive_studio = _WorkspaceProxy('descriptive_studio')
+else:
+    _local_workspace = create_workspace(DATA_ROOT)
+    storage = _local_workspace.storage
+    projects = _local_workspace.projects
+    datasets = _local_workspace.datasets
+    operations = _local_workspace.operations
+    editor = _local_workspace.editor
+    lineage = _local_workspace.lineage
+    identity = _local_workspace.identity
+    matching = _local_workspace.matching
+    research = _local_workspace.research
+    studies = _local_workspace.studies
+    research_core = _local_workspace.research_core
+    statistical_design = _local_workspace.statistical_design
+    paired = _local_workspace.paired
+    repeated = _local_workspace.repeated
+    dictionary = _local_workspace.dictionary
+    workflow_studio = _local_workspace.workflow_studio
+    descriptive_studio = _local_workspace.descriptive_studio
 
 app = FastAPI(title='Stat_obr Next API', version=json.loads((ROOT / 'version.json').read_text(encoding='utf-8'))['version'], docs_url='/api/docs', redoc_url=None, openapi_url='/api/openapi.json')
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost', 'testserver', '[::1]'])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=(
+    [os.environ['STOBR_CLOUD_HOST'].split(':',1)[0]] if CLOUD_MODE else ['127.0.0.1', 'localhost', 'testserver', '[::1]']))
 
 @app.middleware('http')
 async def local_origin_only(request: Request, call_next):
@@ -90,7 +152,8 @@ async def local_origin_only(request: Request, call_next):
     # с чужого Origin блокируем до выполнения любых файловых операций.
     if request.method not in ('GET', 'HEAD', 'OPTIONS'):
         origin = request.headers.get('origin')
-        allowed = {'http://127.0.0.1:8765', 'http://localhost:8765'}
+        allowed = ({'https://' + os.environ['STOBR_CLOUD_HOST']} if CLOUD_MODE else
+                   {'http://127.0.0.1:8765', 'http://localhost:8765'})
         if origin and origin not in allowed:
             return JSONResponse(status_code=403, content={'detail':'Запрос с постороннего веб-сайта заблокирован'})
         site = request.headers.get('sec-fetch-site', '')
