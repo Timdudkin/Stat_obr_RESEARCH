@@ -1,0 +1,1 @@
+PASS original IDs, text 001/002, source v1 and edited v2 survive reopening by older code, independent data copies.
