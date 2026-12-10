@@ -1,0 +1,27 @@
+[alpha-browser-real]
+playwright._impl._errors.TimeoutError: Locator.wait_for: Timeout 10000ms exceeded.
+  - waiting for get_by_role("heading", name="Аккаунт создан") to be visible
+
+[desktop2-browser]
+browser errors: []
+PASS: project, CSV upload, edits, analysis, report, study, group, merge, quality UI, pathology, mobile viewport
+
+[guided_analysis26_browser.log]
+playwright._impl._errors.TimeoutError: Locator.wait_for: Timeout 20000ms exceeded.
+  - waiting for get_by_role("heading", name="От таблицы до понятного вывода") to be visible
+
+[workflow_studio_browser.log]
+PASS workflow browser create/preview/save/run/publish/mobile
+
+[quick_calculate_regression282_browser.log]
+PASS: corrupt describe/correlation/chart/empty responses -> readable error; retry real calculation -> result; no JS exceptions
+
+[ui-status]
+guided_analysis26_browser 1
+quick_calculate_regression282_browser 0
+workflow_studio_browser 0
+
+[Простое наблюдение запроса регистрации, локальный HTTPS]
+FORM STATUS 403
+FORM ORIGIN null
+FORM BODY {"detail":"Межсайтовый запрос заблокирован."}
