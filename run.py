@@ -1,5 +1,6 @@
 """Local launcher; the supervisor stays outside versioned application slots."""
 import argparse
+from contextlib import nullcontext
 import os
 import sys
 from pathlib import Path
@@ -20,14 +21,21 @@ def main():
     if not args.serve_only:
         from update_manager import supervise
         return supervise(ROOT,data)
-    os.environ['STOBR_DATA_DIR']=str(data)
-    import uvicorn
-    from api.server import app
-    server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=args.port))
-    app.state.request_shutdown=lambda: setattr(server,'should_exit',True)
-    print('Stat_obr Research Lab: http://127.0.0.1:8765')
-    print('Папка исследований:',data)
-    server.run()
-    if not server.started: raise SystemExit(1)
+    from update_manager import ensure_slot_guard, assert_workspace_compatible, prepare_workspace, exclusive, WORKSPACE_GUARD
+    ensure_slot_guard(ROOT)
+    supervised=os.environ.get('STOBR_WORKSPACE_GUARD')==str(WORKSPACE_GUARD)
+    with (nullcontext() if supervised else exclusive(ROOT)):
+        assert_workspace_compatible(ROOT,data)
+        if not supervised:
+            prepare_workspace(ROOT,ROOT,data)
+        os.environ['STOBR_DATA_DIR']=str(data)
+        import uvicorn
+        from api.server import app
+        server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=args.port))
+        app.state.request_shutdown=lambda: setattr(server,'should_exit',True)
+        print('Stat_obr Research Lab: http://127.0.0.1:8765')
+        print('Папка исследований:',data)
+        server.run()
+        if not server.started: raise SystemExit(1)
 
 if __name__=='__main__':main()

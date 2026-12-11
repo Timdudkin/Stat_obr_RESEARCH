@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -22,6 +23,8 @@ import uuid
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
+WORKSPACE_GUARD = 2
+WORKSPACE_MARKER = '.statobr-workspace-format.json'
 PROGRESS_PORT = 8766
 _progress = None
 ARCHIVE = 'Stat_obr_Research_Lab.zip'
@@ -66,6 +69,7 @@ def config(root=ROOT):
     data = read_json(root/'version.json')
     if not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+',data['repository']): raise ValueError('Invalid repository')
     version_key(data['version'])
+    if type(data.get('workspace_epoch',1)) is not int or data.get('workspace_epoch',1) not in (1,2): raise ValueError('Unknown workspace compatibility epoch')
     return data
 
 def request(url):
@@ -246,17 +250,100 @@ def exclusive(root):
         except OSError as e: raise RuntimeError('Another launcher is already running') from e
         yield
 
+def _file_inventory(directory):
+    result = {}
+    for path in sorted(directory.rglob('*')):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise ValueError('Unsafe workspace entry; backup aborted')
+        if path.is_file():
+            result[path.relative_to(directory).as_posix()] = digest(path)
+    return result
+
+
 def backup_workspace(root,data):
+    if data.is_symlink(): raise ValueError('Unsafe workspace location')
     data=data.resolve(); updates=state_dir(root).resolve()
     preview_parent=updates/'preview-workspaces'
     isolated = data.parent==preview_parent and bool(re.fullmatch(r'[0-9a-f]{24}',data.name))
     if data==root or data in root.parents or data==updates or (updates in data.parents and not isolated): raise ValueError('Unsafe workspace location')
-    if any(p.is_symlink() for p in data.rglob('*')): raise ValueError('Workspace contains symbolic links; backup aborted')
+    before=_file_inventory(data)
     backup=updates/'backups'/('workspace-'+time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8])
     backup.mkdir(parents=True,mode=0o700)
-    if data.exists(): shutil.copytree(data,backup/'projects')
-    else: (backup/'projects').mkdir()
+    try:
+        copy=backup/'projects'
+        if data.exists(): shutil.copytree(data,copy)
+        else: copy.mkdir()
+        if before != _file_inventory(copy) or before != _file_inventory(data):
+            raise RuntimeError('Workspace changed during backup or copy verification failed')
+        db=copy/'workspace.sqlite3'
+        if db.exists():
+            # Check an independent copy; SQLite may create sidecars when reading WAL.
+            with tempfile.TemporaryDirectory(dir=backup) as check:
+                check=Path(check)
+                for suffix in ('','-wal','-shm','-journal'):
+                    p=copy/('workspace.sqlite3'+suffix)
+                    if p.exists(): shutil.copyfile(p,check/p.name)
+                with contextlib.closing(sqlite3.connect((check/db.name).as_uri()+'?mode=ro',uri=True)) as conn:
+                    if conn.execute('PRAGMA quick_check').fetchall()!=[('ok',)]:
+                        raise RuntimeError('Backup SQLite integrity check failed')
+        write_json(backup/'manifest.json',{'format':1,'files':before})
+    except Exception:
+        shutil.rmtree(backup,ignore_errors=True)
+        raise
     return backup
+
+
+def required_workspace_epoch(data):
+    """Conservative format detection, including pre-release writes without a marker."""
+    data=Path(data)
+    marker=data/WORKSPACE_MARKER
+    required=1
+    if marker.exists() or marker.is_symlink():
+        if marker.is_symlink() or not marker.is_file(): raise ValueError('Invalid workspace format marker')
+        value=read_json(marker)
+        if type(value.get('epoch')) is not int or value['epoch'] not in (1,2):
+            raise ValueError('Unknown workspace format; do not open with this version')
+        required=value['epoch']
+    db=data/'workspace.sqlite3'
+    if db.is_symlink(): raise ValueError('Unsafe workspace database')
+    if not db.exists(): return required
+    # Read only. A malformed/unknown format is a blocker, not a legacy workspace.
+    with contextlib.closing(sqlite3.connect(db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as conn:
+        tables={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'versions' in tables:
+            for (fmt,) in conn.execute('SELECT DISTINCT format FROM versions'):
+                if fmt not in ('parquet','json-table','json-table-v2'): raise ValueError('Unknown snapshot format')
+                if fmt=='json-table-v2': required=2
+        if 'research_reports' in tables:
+            for (fmt,) in conn.execute("SELECT DISTINCT json_extract(result_json, '$.format') FROM research_reports"):
+                if fmt not in (1,2): raise ValueError('Unknown research report format')
+                if fmt==2: required=2
+    return required
+
+
+def assert_workspace_compatible(slot,data):
+    if required_workspace_epoch(data)>config(slot).get('workspace_epoch',1):
+        raise ValueError('Несовместимый формат исследований. Откат заблокирован. Используйте отдельную копию резервной копии до перехода на 2.10.5.')
+
+
+def prepare_workspace(root,slot,data):
+    """Run only with server stopped, before starting a writer."""
+    assert_workspace_compatible(slot,data)
+    if config(slot).get('workspace_epoch',1)<2: return None
+    marker=data/WORKSPACE_MARKER
+    if marker.exists() and read_json(marker)['epoch']==2: return None
+    backup=backup_workspace(root,data)
+    write_json(marker,{'epoch':2,'backup':str(backup.resolve())})
+    return backup
+
+
+def ensure_slot_guard(slot):
+    # Older supervisors remain outside application slots. A normal update
+    # must not activate a new writer through a supervisor that cannot guard rollback.
+    if (slot.parent.name=='versions' and slot.parent.parent.name=='.updates'
+            and re.fullmatch(r'slot-[0-9a-f]{32}',slot.name)
+            and os.environ.get('STOBR_WORKSPACE_GUARD')!=str(WORKSPACE_GUARD)):
+        raise RuntimeError('Обновите загрузчик Stat_obr перед переходом на 2.10.5 (UPGRADE_LAUNCHER.bat).')
 
 def child_flags():
     return {'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' and os.environ.get('STOBR_HIDDEN')=='1' else {}
@@ -266,6 +353,8 @@ def preflight(root,slot,backup):
         test_data=Path(t)/'projects'; shutil.copytree(backup/'projects',test_data)
         env=os.environ.copy(); env['STOBR_DATA_DIR']=str(test_data)
         env.pop('STOBR_UPDATE_REQUEST',None)
+        env['STOBR_WORKSPACE_GUARD']=str(WORKSPACE_GUARD)
+        assert_workspace_compatible(slot,test_data)
         subprocess.run([str(python_for(root,slot)), '-c',
             'import sys; sys.path.insert(0,"backend"); from api.server import app, health; assert health()["ok"]; assert app.version == '+repr(config(slot)['version'])],
             cwd=slot,env=env,check=True,timeout=120,**child_flags())
@@ -393,6 +482,7 @@ def install(root,data,target,tag=None):
             if not rel['preview'] and c['version']!=rel['version']: raise ValueError('Version mismatch')
         elif c['version']!=target or incoming['preview']: raise ValueError('Incompatible package')
         target=c['version']; target_data=workspace_for(root,data,slot)
+        assert_workspace_compatible(slot,target_data)
         changes=file_changes(old,slot)
         progress.emit('backup','Резервное копирование исследований…',changes=changes,mode='delta' if used_delta else 'full',**installation_info(root,slot,target_data))
         backup=backup_workspace(root,target_data)
@@ -421,6 +511,7 @@ def rollback(root,data):
     progress=UpdateProgress(root,old,channel_config(candidate)['tag'])
     try:
         target_data=workspace_for(root,data,candidate)
+        assert_workspace_compatible(candidate,target_data)
         progress.emit('backup','Резервное копирование перед откатом…',changes=file_changes(old,candidate),mode='rollback',**installation_info(root,candidate,target_data))
         backup=backup_workspace(root,target_data)
         progress.emit('preflight','Проверка предыдущей сборки…',backup_path=str(backup.resolve()))
@@ -447,8 +538,10 @@ def supervise(root,data,action=None):
         elif action=='rollback': rollback(root,data)
         if action: return
         while True:
-            slot=active(root); marker=state_dir(root)/('request-'+uuid.uuid4().hex+'.json')
-            env=os.environ.copy(); env.update(STOBR_DATA_DIR=str(workspace_for(root,data,slot)),STOBR_INSTALL_ROOT=str(root),STOBR_UPDATE_REQUEST=str(marker),STOBR_CHANNELS='1',STOBR_PROGRESS='1')
+            slot=active(root); slot_data=workspace_for(root,data,slot)
+            prepare_workspace(root,slot,slot_data)
+            marker=state_dir(root)/('request-'+uuid.uuid4().hex+'.json')
+            env=os.environ.copy(); env.update(STOBR_DATA_DIR=str(slot_data),STOBR_WORKSPACE_GUARD=str(WORKSPACE_GUARD),STOBR_INSTALL_ROOT=str(root),STOBR_UPDATE_REQUEST=str(marker),STOBR_CHANNELS='1',STOBR_PROGRESS='1')
             try:
                 kwargs={'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' and env.get('STOBR_HIDDEN')=='1' else {}
                 result=subprocess.run([str(python_for(root,slot)),str(slot/'run.py'),'--serve-only'],cwd=slot,env=env,**kwargs)

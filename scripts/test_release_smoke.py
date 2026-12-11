@@ -24,7 +24,10 @@ import update_manager as u
 
 @contextmanager
 def running(python, slot, data, version, log):
+    root = slot.parent.parent.parent if slot.parent.name == 'versions' else slot
+    u.prepare_workspace(root, slot, data)
     env = os.environ.copy()
+    env['STOBR_WORKSPACE_GUARD'] = str(u.WORKSPACE_GUARD)
     env['STOBR_DATA_DIR'] = str(data)
     # Force the problematic legacy encoding on every OS. The app must handle it.
     env['PYTHONIOENCODING'] = 'cp1252'
