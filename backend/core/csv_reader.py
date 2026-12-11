@@ -1,5 +1,9 @@
 """Strict CSV shape and explicit import conventions."""
 import csv
+import math
+import re
+from decimal import Decimal
+from core.exact_values import JS_MAX_INTEGER
 from io import StringIO
 import pandas as pd
 
@@ -51,9 +55,28 @@ def read_csv_preserve_leading_zeros(raw: bytes, encoding: str, separator='auto',
         use_comma = decimal == ',' or (decimal == 'auto' and valid.str.contains(',', regex=False).any()
                                        and not valid.str.contains('.', regex=False).any())
         normalized = series.str.replace(',', '.', regex=False) if use_comma else series
-        numbers = pd.to_numeric(normalized, errors='coerce')
-        if numbers.notna().sum() == series.notna().sum() and not valid.str.fullmatch(r'[+-]?\d{19,}').any():
-            frame[col] = numbers.to_numpy() if not numbers.isna().any() else numbers.astype(float)
-        else:
+        # Integral tokens must never pass through float, even with missing cells.
+        integral = normalized.dropna().str.strip().str.fullmatch(r'[+-]?\d+')
+        if integral.any() and any(len(v.lstrip('+-')) > 16 or abs(int(v)) > JS_MAX_INTEGER for v in normalized.dropna().str.strip()[integral]):
+            frame[col] = series
+            continue
+        if integral.all():
+            vals = [None if pd.isna(v) else int(v) for v in normalized]
+            frame[col] = pd.array(vals, dtype='Int64') if any(v is None for v in vals) else pd.Series(vals, dtype='int64', index=series.index)
+            continue
+        try:
+            tokens = normalized.dropna().str.strip()
+            if not all(re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', v) for v in tokens):
+                raise ValueError('not a decimal token')
+            vals = [float('nan') if pd.isna(v) else float(v) for v in normalized]
+            for raw, val in zip(normalized, vals):
+                if not pd.isna(raw) and (val == 0 or abs(val) > JS_MAX_INTEGER):
+                    d = Decimal(raw.strip())
+                    if (val == 0 and d != 0) or (abs(val) > JS_MAX_INTEGER and d.is_finite() and d == d.to_integral_value()):
+                        raise ValueError('unsafe numeric token')
+            if not all(pd.isna(raw) or math.isfinite(val) for raw, val in zip(normalized, vals)):
+                raise ValueError('non-finite')
+            frame[col] = pd.Series(vals, index=series.index, dtype='float64')
+        except (ValueError, ArithmeticError):
             frame[col] = series
     return frame

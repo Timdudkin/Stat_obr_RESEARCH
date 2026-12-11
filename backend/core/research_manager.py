@@ -13,6 +13,7 @@ from uuid import uuid4
 import pandas as pd
 import plotly.io as pio
 
+from .exact_values import encode_frame, decode_frame, verify_frame
 from .project_storage import ConflictError, ProjectStorage, _now, _uuid
 
 MAX_ITEM_BYTES = 8_000_000
@@ -43,7 +44,7 @@ def _serialize_item(item: dict) -> str:
     if summary is not None and not isinstance(summary, dict):
         raise TypeError("Сводка статистического теста должна быть словарём")
     doc = {
-        "format": 1, "title": title, "text": body,
+        "format": 2, "title": title, "text": body,
         "subset": item.get("subset"), "analysis_spec": plan, "result_summary": summary,
         "figure": None if fig is None else fig.to_json(),
     }
@@ -51,7 +52,9 @@ def _serialize_item(item: dict) -> str:
         table = item.get(name)
         if table is not None and not isinstance(table, pd.DataFrame):
             raise TypeError(f"{name} должен быть pandas DataFrame или None")
-        doc[name] = None if table is None else table.to_json(orient="split", index=False, date_format="iso", force_ascii=False)
+        doc[name] = None if table is None else encode_frame(table).decode("utf-8")
+        if table is not None:
+            verify_frame(table, decode_frame(doc[name]))
     if doc["subset"] is not None and not isinstance(doc["subset"], str):
         raise TypeError("Описание подвыборки должно быть текстом")
     return _json_bytes(doc, MAX_ITEM_BYTES)
@@ -59,13 +62,13 @@ def _serialize_item(item: dict) -> str:
 
 def _deserialize_item(payload: str) -> dict:
     obj = json.loads(payload)
-    if obj.get("format") != 1:
+    if obj.get("format") not in (1, 2):
         raise ValueError("Неизвестная версия результата")
     out = {"title": obj["title"], "text": obj["text"], "subset": obj.get("subset"),
            "analysis_spec": obj.get("analysis_spec"), "result_summary": obj.get("result_summary")}
     out["fig"] = pio.from_json(obj["figure"]) if obj.get("figure") is not None else None
     for name in ("table", "posthoc"):
-        out[name] = (pd.read_json(StringIO(obj[name]), orient="split") if obj.get(name) is not None else None)
+        out[name] = (None if obj.get(name) is None else decode_frame(obj[name]) if obj["format"] == 2 else pd.read_json(StringIO(obj[name]), orient="split"))
     return out
 
 

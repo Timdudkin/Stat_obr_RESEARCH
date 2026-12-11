@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 from scipy import stats
+from core.spearman import spearman_test, describe_p
 
 ALPHA = 0.05
 EPOCH = pd.Timestamp("1970-01-01")
@@ -365,7 +366,7 @@ def correlation(x, y, name_x, name_y, ordinal=False) -> TestResult:
         return res
     nx, ny = normality(x), normality(y)
     rp, pp = stats.pearsonr(x, y)
-    rs, ps = stats.spearmanr(x, y)
+    rs, ps, meta = spearman_test(x, y)
     res.why.append("Нормальность: " + f"{name_x} {fp(nx[1])}; {name_y} {fp(ny[1])}.")
     if (not ordinal) and nx[0] is True and ny[0] is True:
         res.name, res.p, res.statistic, res.stat_name = "Корреляция Пирсона", float(pp), float(rp), "r"
@@ -381,6 +382,8 @@ def correlation(x, y, name_x, name_y, ordinal=False) -> TestResult:
         res.why.append("Порядковая шкала или распределение не нормально → Спирмен (монотонная связь, устойчив к выбросам).")
         res.method_text = (f"Связь «{name_x}» и «{name_y}» оценивали рангово корреляцией Спирмена: ρ = {fnum(rs)} {fci(res.ci)}, "
                            f"{fp(ps)}, n = {n}.")
+        res.why.append(describe_p(meta))
+        res.method_text += ' ' + describe_p(meta) + '.'
     if abs(rp - rs) > 0.15:
         res.warnings.append(f"Пирсон ({fnum(rp)}) и Спирмен ({fnum(rs)}) заметно различаются: возможны выбросы или нелинейная связь.")
     res.why.append("Корреляция не доказывает причинность.")
@@ -441,11 +444,11 @@ def association_categorical(x, y, name_x, name_y) -> TestResult:
 def correlation_matrix(frame: pd.DataFrame, cols) -> TestResult:
     rows = []
     for a, b in itertools.combinations(cols, 2):
-        r, p = stats.spearmanr(frame[a], frame[b])
-        rows.append((a, b, r, p))
+        r, p, meta = spearman_test(frame[a], frame[b])
+        rows.append((a, b, r, p, describe_p(meta)))
     adj = adjust_pvalues([r[3] for r in rows], "bh")
     table = pd.DataFrame({"Пара": [f"{r[0]} × {r[1]}" for r in rows], "ρ Спирмена": np.round([r[2] for r in rows], 3),
-                          "p": np.round([r[3] for r in rows], 4), "p (BH)": np.round(adj, 4)})
+                          "p": [r[3] for r in rows], "p (BH)": adj, "Метод p": [r[4] for r in rows]})
     res = TestResult("Матрица ранговых корреляций", len(frame), table=table)
     res.why.append(f"Выполнено {len(rows)} сравнений → поправка Бенджамини–Хохберга (FDR).")
     res.method_text = (f"Попарные связи {len(cols)} переменных оценивали корреляцией Спирмена "
@@ -508,9 +511,9 @@ def scan_associations(df: pd.DataFrame, profiles: dict, prepare, max_cols=25, ma
         m = prep[a].notna() & prep[b].notna()
         if m.sum() < 8 or prep[a][m].nunique() < 2 or prep[b][m].nunique() < 2:
             continue
-        r, p = stats.spearmanr(prep[a][m], prep[b][m])
+        r, p, meta = spearman_test(prep[a][m], prep[b][m])
         rows.append((a, b, ("ord" if "ord" in (profiles[a].kind, profiles[b].kind) else "num"), "num-num",
-                     "|ρ| Спирмена", abs(r), p, int(m.sum())))
+                     "|ρ| Спирмена (" + describe_p(meta) + ")", abs(r), p, int(m.sum())))
     for a in numlike:
         for b in cats:
             m = prep[a].notna() & prep[b].notna()
