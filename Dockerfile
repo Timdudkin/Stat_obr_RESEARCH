@@ -10,7 +10,6 @@ COPY backend/requirements.txt /app/backend/requirements.txt
 RUN python -m pip install --no-cache-dir -r /app/backend/requirements.txt && python -m pip check
 COPY backend /app/backend
 COPY frontend/dist /app/frontend/dist
-COPY version.json cloud_smoke.py /app/
+COPY version.json cloud_smoke.py cloud_web.py cloud_entry.py /app/
 RUN useradd --uid 10001 --create-home statobr
-USER statobr
-CMD ["sh", "-c", "exec python -m uvicorn cloud_smoke:app --host 0.0.0.0 --port \"${PORT:-8080}\""]
+CMD ["python", "cloud_entry.py"]

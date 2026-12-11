@@ -264,6 +264,7 @@ class InteractiveGrid extends React.Component {
                         React.createElement("button", { className: "btn primary", onClick: () => this.download() }, "\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 (.txt)")) : null)) : null);
     }
 }
+var _a;
 const icons = {
     overview: 'M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z',
     data: 'M3 5h18v14H3z M3 10h18 M3 15h18 M9 5v14',
@@ -292,8 +293,18 @@ const pFmt = (x) => x === null || x === undefined ? '—' : (x > 0 && x < 0.001 
 const exactCell = (x) => x === null || x === undefined ? '—' : String(x);
 const fmt = (x) => x === null || x === undefined || x === '' ? '—' : (typeof x === 'number' && isFinite(x) ? Number(x.toFixed(4)).toLocaleString('ru-RU') : String(x));
 const u = (pid, did, rest = '') => '/api/projects/' + encodeURIComponent(pid) + (did ? '/datasets/' + encodeURIComponent(did) : '') + rest;
+// A server page is bound to its login session; stale browser tabs cannot
+// accidentally read or write another user's workspace after account switching.
+const cloudBinding = ((_a = document.querySelector('meta[name="statobr-cloud-binding"]')) === null || _a === void 0 ? void 0 : _a.getAttribute('content')) || '';
+const uiMemory = new Map();
+const uiLocalStorage = { getItem: (key) => { var _a; return cloudBinding ? ((_a = uiMemory.get(key)) !== null && _a !== void 0 ? _a : null) : window.localStorage.getItem(key); }, setItem: (key, value) => { if (cloudBinding)
+        uiMemory.set(key, value);
+    else
+        window.localStorage.setItem(key, value); } };
+function cloudHeaders() { return cloudBinding ? { 'X-Statobr-Page': cloudBinding } : {}; }
+function cloudDownloadUrl(path) { return cloudBinding ? path + (path.includes('?') ? '&' : '?') + 'page_binding=' + encodeURIComponent(cloudBinding) : path; }
 async function api(path, method = 'GET', data) {
-    const config = { method, headers: {} };
+    const config = { method, headers: cloudHeaders() };
     if (data !== undefined) {
         config.headers['Content-Type'] = 'application/json';
         config.body = JSON.stringify(data);
@@ -313,13 +324,13 @@ async function api(path, method = 'GET', data) {
 }
 let transferEntries = [];
 try {
-    const saved = JSON.parse(localStorage.getItem('statobr-transfer-log-v1') || '[]');
+    const saved = JSON.parse(uiLocalStorage.getItem('statobr-transfer-log-v1') || '[]');
     if (Array.isArray(saved))
         transferEntries = saved.slice(0, 40).map((v) => ({ ...v, phase: ['running', 'processing'].includes(v.phase) ? 'interrupted' : v.phase }));
 }
 catch { }
 function transferChange(id, changes) { transferEntries = transferEntries.map(v => v.id === id ? { ...v, ...changes } : v); try {
-    localStorage.setItem('statobr-transfer-log-v1', JSON.stringify(transferEntries.slice(0, 40).map(v => ({ ...v, name: ['preview', 'import'].includes(v.kind) ? 'Файл исследования' : v.name, detail: undefined }))));
+    uiLocalStorage.setItem('statobr-transfer-log-v1', JSON.stringify(transferEntries.slice(0, 40).map(v => ({ ...v, name: ['preview', 'import'].includes(v.kind) ? 'Файл исследования' : v.name, detail: undefined }))));
 }
 catch { } window.dispatchEvent(new Event('statobr-transfer')); }
 function transferStart(name, kind, total = null) { const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2); transferEntries = [{ id, name, kind, total, received: 0, phase: 'running', at: Date.now() }, ...transferEntries].slice(0, 40); transferChange(id, {}); return id; }
@@ -346,10 +357,10 @@ async function trackedDownload(path, name) {
     const id = transferStart(name, 'download');
     const limit = 64 * 1024 * 1024;
     let received = 0;
-    const delegate = () => { const a = document.createElement('a'); a.href = path; a.download = name; document.body.appendChild(a); a.click(); a.remove(); transferChange(id, { phase: 'handed-off', received: 0, total: null, rate: 0, detail: 'Большой файл: передан менеджеру загрузок браузера; конечная папка и прогресс доступны там.' }); };
+    const delegate = () => { const a = document.createElement('a'); a.href = cloudDownloadUrl(path); a.download = name; document.body.appendChild(a); a.click(); a.remove(); transferChange(id, { phase: 'handed-off', received: 0, total: null, rate: 0, detail: 'Большой файл: передан менеджеру загрузок браузера; конечная папка и прогресс доступны там.' }); };
     try {
         transferChange(id, { phase: 'processing', detail: 'Сервер готовит файл…' });
-        const r = await fetch(path);
+        const r = await fetch(path, { headers: cloudHeaders() });
         if (!r.ok)
             throw new Error('HTTP ' + r.status);
         const header = r.headers.get('content-length');
@@ -2999,7 +3010,8 @@ async function sendImport(url, file, options) {
     const form = new FormData();
     form.append('file', file);
     const id = transferStart(file.name, url.includes('/preview') ? 'preview' : 'import', file.size);
-    return new Promise((resolve, reject) => { const xhr = new XMLHttpRequest(); const started = performance.now(); xhr.open('POST', url + '?' + params); xhr.upload.onprogress = e => transferChange(id, { received: e.loaded, total: e.lengthComputable ? e.total : null, rate: Math.round(e.loaded / Math.max(.001, (performance.now() - started) / 1000)) }); xhr.upload.onload = () => transferChange(id, { phase: 'processing', detail: 'Файл передан серверу. Обработка…' }); const fail = (message) => { transferChange(id, { phase: 'failed', detail: message }); reject(new Error(message)); }; xhr.onerror = () => fail('Ошибка соединения'); xhr.onabort = () => fail('Передача прервана'); xhr.onload = () => { try {
+    return new Promise((resolve, reject) => { const xhr = new XMLHttpRequest(); const started = performance.now(); xhr.open('POST', url + '?' + params); if (cloudBinding)
+        xhr.setRequestHeader('X-Statobr-Page', cloudBinding); xhr.upload.onprogress = e => transferChange(id, { received: e.loaded, total: e.lengthComputable ? e.total : null, rate: Math.round(e.loaded / Math.max(.001, (performance.now() - started) / 1000)) }); xhr.upload.onload = () => transferChange(id, { phase: 'processing', detail: 'Файл передан серверу. Обработка…' }); const fail = (message) => { transferChange(id, { phase: 'failed', detail: message }); reject(new Error(message)); }; xhr.onerror = () => fail('Ошибка соединения'); xhr.onabort = () => fail('Передача прервана'); xhr.onload = () => { try {
         const result = JSON.parse(xhr.responseText);
         if (xhr.status < 200 || xhr.status >= 300) {
             fail(String(result.detail || 'Не удалось прочитать файл.'));
@@ -3051,6 +3063,7 @@ class ImportDialog extends React.Component {
             React.createElement("section", { className: "modal import-dialog", role: "dialog", "aria-modal": "true", "aria-label": "\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0442\u0430\u0431\u043B\u0438\u0446\u0443" },
                 React.createElement("h2", null, "\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0442\u0430\u0431\u043B\u0438\u0446\u0443"),
                 React.createElement("p", null, this.props.file.name),
+                cloudBinding ? React.createElement("p", { className: "note-strip" }, "\u0424\u0430\u0439\u043B \u043F\u0435\u0440\u0435\u0434\u0430\u0451\u0442\u0441\u044F \u043D\u0430 \u0441\u0435\u0440\u0432\u0435\u0440 \u0443\u0436\u0435 \u0434\u043B\u044F \u043F\u0440\u0435\u0434\u043F\u0440\u043E\u0441\u043C\u043E\u0442\u0440\u0430. \u0422\u043E\u043B\u044C\u043A\u043E \u0441\u0438\u043D\u0442\u0435\u0442\u0438\u0447\u0435\u0441\u043A\u0438\u0435 \u0434\u0430\u043D\u043D\u044B\u0435.") : null,
                 React.createElement("fieldset", { disabled: s.saving },
                     this.props.first ? field('Название проекта', React.createElement("input", { value: s.name, onChange: (e) => this.setState({ name: e.target.value }) })) : null,
                     React.createElement("div", { className: "import-options" },
@@ -3096,7 +3109,7 @@ class ImportDialog extends React.Component {
     }
 }
 function transferDetailedDefault() { try {
-    return localStorage.getItem('statobr-transfer-detail') !== 'compact';
+    return uiLocalStorage.getItem('statobr-transfer-detail') !== 'compact';
 }
 catch {
     return true;
@@ -3178,7 +3191,7 @@ function UpdateReceipt({ item, detailed = true }) { var _a, _b, _c, _d, _e, _f; 
 class UpdatePanel extends React.Component {
     constructor() {
         super(...arguments);
-        this.state = { current: '', tag: '', branch: 'main', preview: false, channelsEnabled: false, progressEnabled: false, progressToken: '', enabled: false, hidden: false, busy: false, message: '', channels: [], selected: '', latest: '', available: false, notes: '', sizes: {}, installation: null, receipt: null, receipts: [], transfers: transferEntries, tab: 'updates', open: false, detailed: transferDetailedDefault() };
+        this.state = { current: '', tag: '', branch: 'main', preview: false, channelsEnabled: false, progressEnabled: false, progressToken: '', enabled: false, hidden: false, busy: false, message: '', channels: [], selected: '', latest: '', available: false, notes: '', sizes: {}, installation: null, receipt: null, receipts: [], transfers: transferEntries, tab: cloudBinding ? 'files' : 'updates', open: false, detailed: transferDetailedDefault() };
         this.transferListener = () => this.setState({ transfers: transferEntries });
     }
     async refreshStatus() { const r = await api('/api/updates/status'); this.setState({ current: r.version, tag: r.tag || 'v' + r.version, branch: r.branch || 'main', preview: r.preview, channelsEnabled: r.channels_enabled, progressEnabled: r.progress_enabled, progressToken: r.progress_token || '', enabled: r.enabled, hidden: r.hidden, installation: r.installation, receipt: r.status, receipts: r.receipts || [] }); return r; }
@@ -3269,23 +3282,23 @@ class UpdatePanel extends React.Component {
         React.createElement("summary", null,
             React.createElement(I, { n: "download", size: 20 }),
             React.createElement("span", null,
-                "\u0426\u0435\u043D\u0442\u0440 \u0437\u0430\u0433\u0440\u0443\u0437\u043E\u043A \u0438 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0439 ",
-                React.createElement("small", { className: "transfer-test-marker" }, "\u00B7 \u041F\u0440\u043E\u0432\u0435\u0440\u043A\u0430 2.10.4")),
+                cloudBinding ? 'Центр загрузок' : 'Центр загрузок и обновлений',
+                cloudBinding ? null : React.createElement("small", { className: "transfer-test-marker" }, "\u00B7 \u041F\u0440\u043E\u0432\u0435\u0440\u043A\u0430 2.10.4")),
             React.createElement("small", null,
                 s.current ? 'v' + s.current : 'Локальный сервер',
                 " \u00B7 ",
                 s.branch),
             active || s.busy ? React.createElement("span", { className: "transfer-active" }, active + (s.busy ? 1 : 0)) : null),
         React.createElement("div", { className: "update-panel-body" },
-            React.createElement("div", { className: "transfer-tabs" }, [['updates', 'Обновления'], ['files', 'Загрузки и экспорт'], ['history', 'История установок']].map(([id, label]) => React.createElement("button", { key: id, className: 'btn ' + (s.tab === id ? 'primary' : 'secondary'), onClick: () => this.setState({ tab: id }) }, label))),
+            React.createElement("div", { className: "transfer-tabs" }, [['updates', 'Обновления'], ['files', 'Загрузки и экспорт'], ['history', 'История установок']].filter(([id]) => !cloudBinding || id === 'files').map(([id, label]) => React.createElement("button", { key: id, className: 'btn ' + (s.tab === id ? 'primary' : 'secondary'), onClick: () => this.setState({ tab: id }) }, label))),
             React.createElement("div", { className: "transfer-mode" },
                 React.createElement("span", null, "\u0423\u0440\u043E\u0432\u0435\u043D\u044C \u043F\u043E\u0434\u0440\u043E\u0431\u043D\u043E\u0441\u0442\u0438"),
                 React.createElement("button", { className: 'btn ' + (s.detailed ? 'secondary' : 'primary'), onClick: () => { this.setState({ detailed: false }); try {
-                        localStorage.setItem('statobr-transfer-detail', 'compact');
+                        uiLocalStorage.setItem('statobr-transfer-detail', 'compact');
                     }
                     catch { } } }, "\u041A\u0440\u0430\u0442\u043A\u043E"),
                 React.createElement("button", { className: 'btn ' + (s.detailed ? 'primary' : 'secondary'), onClick: () => { this.setState({ detailed: true }); try {
-                        localStorage.setItem('statobr-transfer-detail', 'detailed');
+                        uiLocalStorage.setItem('statobr-transfer-detail', 'detailed');
                     }
                     catch { } } }, "\u041E\u0442\u043B\u0430\u0434\u043A\u0430")),
             s.tab === 'updates' ? React.createElement("div", { style: { display: 'contents' } },
@@ -3343,7 +3356,7 @@ class UpdatePanel extends React.Component {
                         v.rate ? ' · ' + transferBytes(v.rate) + '/с' : ''),
                     React.createElement("p", { className: "text-note" }, v.detail || (v.phase === 'handed-off' ? 'Конечное сохранение контролируется браузером.' : v.phase === 'interrupted' ? 'Страница была перезагружена; итог не подтверждён.' : v.phase === 'success' ? 'Операция завершена.' : v.phase === 'failed' ? 'Операция завершилась ошибкой.' : 'Передача файла…')))) : React.createElement("p", { className: "text-note" }, "\u0417\u0434\u0435\u0441\u044C \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u0438\u043C\u043F\u043E\u0440\u0442, \u044D\u043A\u0441\u043F\u043E\u0440\u0442 \u0438 \u0440\u0435\u0437\u0435\u0440\u0432\u043D\u044B\u0435 \u043A\u043E\u043F\u0438\u0438."),
                 React.createElement("button", { className: "btn secondary", onClick: () => { transferEntries = transferEntries.filter(v => ['running', 'processing'].includes(v.phase)); try {
-                        localStorage.setItem('statobr-transfer-log-v1', JSON.stringify(transferEntries.map(v => ({ ...v, name: ['preview', 'import'].includes(v.kind) ? 'Файл исследования' : v.name, detail: undefined }))));
+                        uiLocalStorage.setItem('statobr-transfer-log-v1', JSON.stringify(transferEntries.map(v => ({ ...v, name: ['preview', 'import'].includes(v.kind) ? 'Файл исследования' : v.name, detail: undefined }))));
                     }
                     catch { } this.setState({ transfers: transferEntries }); } }, "\u041E\u0447\u0438\u0441\u0442\u0438\u0442\u044C \u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043D\u043D\u044B\u0435 \u043E\u043F\u0435\u0440\u0430\u0446\u0438\u0438")))); }
 }
@@ -3383,7 +3396,7 @@ class App extends React.Component {
         this.setState({ projects: r.projects, loading: false });
         let remembered = null;
         try {
-            remembered = localStorage.getItem('statobr_project');
+            remembered = uiLocalStorage.getItem('statobr_project');
         }
         catch (_) { }
         if (remembered && r.projects.some((p) => p.id === remembered))
@@ -3400,7 +3413,7 @@ class App extends React.Component {
         ++this.datasetRequestId;
         this.setState({ projectId: pid, section: 'overview', mobileNavOpen: false, datasetId: '', table: null, audit: null, versions: [], datasets: [], edits: [], editPreview: null, error: '', matchCandidates: [], matchSelected: [] });
         try {
-            localStorage.setItem('statobr_project', pid);
+            uiLocalStorage.setItem('statobr_project', pid);
         }
         catch (_) { }
         const out = await this.work(async () => {
@@ -3860,7 +3873,9 @@ class App extends React.Component {
                             s.section === it.key ? React.createElement("span", { className: "nav-dot" }) : null)))) : null) : React.createElement("div", { className: "onboard-side" }, "\u0421\u043E\u0437\u0434\u0430\u0439\u0442\u0435 \u043F\u0435\u0440\u0432\u044B\u0439 \u043F\u0440\u043E\u0435\u043A\u0442, \u0447\u0442\u043E\u0431\u044B \u043E\u0442\u043A\u0440\u044B\u0442\u044C \u0438\u0441\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0443\u044E \u0441\u0440\u0435\u0434\u0443."),
                 React.createElement("div", { className: "sidebar-foot" },
                     React.createElement("span", { className: "connection-dot" }),
-                    " \u041B\u043E\u043A\u0430\u043B\u044C\u043D\u0430\u044F \u0441\u0440\u0435\u0434\u0430 ",
+                    " ",
+                    cloudBinding ? 'Серверная среда' : 'Локальная среда',
+                    " ",
                     React.createElement("small", null, "Research Lab"))),
             React.createElement("main", { className: "main", onClick: () => { if (s.mobileNavOpen)
                     this.setState({ mobileNavOpen: false }); } },
@@ -3878,10 +3893,14 @@ class App extends React.Component {
                     React.createElement("div", { className: "topactions" },
                         React.createElement("span", { className: "secure" },
                             React.createElement(I, { n: "shield", size: 15 }),
-                            " \u0414\u0430\u043D\u043D\u044B\u0435 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u043E"),
+                            " ",
+                            cloudBinding ? 'Данные на сервере' : 'Данные локально'),
                         React.createElement("button", { className: "icon-btn", title: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C", onClick: () => s.projectId ? this.refreshDataset() : this.loadProjects() },
                             React.createElement(I, { n: "refresh", size: 17 })))),
                 React.createElement("div", { className: "workspace-content" },
+                    cloudBinding ? React.createElement("div", { className: "note-strip", "data-testid": "cloud-storage-notice" },
+                        React.createElement(I, { n: "alert" }),
+                        " \u0414\u0430\u043D\u043D\u044B\u0435 \u0431\u0443\u0434\u0443\u0442 \u043E\u0442\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u044B \u043D\u0430 \u0441\u0435\u0440\u0432\u0435\u0440, \u0432\u043A\u043B\u044E\u0447\u0430\u044F \u043F\u0440\u0435\u0434\u043F\u0440\u043E\u0441\u043C\u043E\u0442\u0440 \u0438\u043C\u043F\u043E\u0440\u0442\u0430. \u0417\u0430\u043A\u0440\u044B\u0442\u0430\u044F \u0430\u043B\u044C\u0444\u0430: \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0439\u0442\u0435 \u0442\u043E\u043B\u044C\u043A\u043E \u0441\u0438\u043D\u0442\u0435\u0442\u0438\u0447\u0435\u0441\u043A\u0438\u0435 \u0434\u0430\u043D\u043D\u044B\u0435.") : null,
                     React.createElement(UpdatePanel, null),
                     s.error ? React.createElement("div", { className: "toast error" },
                         React.createElement(I, { n: "alert" }),
@@ -4755,7 +4774,7 @@ class App extends React.Component {
                     _b.slice(0, 16),
                     " ",
                     r.stale ? chip('Устарел', 'warning') : chip('Актуален', 'teal'))),
-            React.createElement("a", { className: "btn subtle", target: "_blank", rel: "noopener noreferrer", href: u(s.projectId, s.datasetId, '/reports/' + r.id + '.html') },
+            React.createElement("a", { className: "btn subtle", target: "_blank", rel: "noopener noreferrer", href: cloudDownloadUrl(u(s.projectId, s.datasetId, '/reports/' + r.id + '.html')) },
                 "\u041E\u0442\u043A\u0440\u044B\u0442\u044C HTML ",
                 React.createElement(I, { n: "arrow", size: 14 }))); }) : React.createElement("div", { className: "panel-empty" }, "\u041F\u043E\u043A\u0430 \u043D\u0435\u0442 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u044B\u0445 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u043E\u0432. \u0421\u043E\u0437\u0434\u0430\u0439\u0442\u0435 \u0440\u0430\u0441\u0447\u0451\u0442 \u0432 \u0440\u0430\u0437\u0434\u0435\u043B\u0435 \u00AB\u0410\u043D\u0430\u043B\u0438\u0442\u0438\u043A\u0430\u00BB.")),
         React.createElement("div", { className: "note-strip" },
@@ -4869,7 +4888,7 @@ class App extends React.Component {
                         " \u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0440\u0435\u0437\u0435\u0440\u0432\u043D\u0443\u044E \u043A\u043E\u043F\u0438\u044E"),
                     React.createElement("div", { className: "note-strip" },
                         React.createElement(I, { n: "shield" }),
-                        React.createElement("span", null, "\u0421\u0435\u0440\u0432\u0435\u0440 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 127.0.0.1. \u041D\u0435 \u043F\u0443\u0431\u043B\u0438\u043A\u0443\u0439\u0442\u0435 \u0435\u0433\u043E \u0432 \u0438\u043D\u0442\u0435\u0440\u043D\u0435\u0442\u0435 \u0431\u0435\u0437 \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u043E\u0439 \u0441\u0438\u0441\u0442\u0435\u043C\u044B \u0431\u0435\u0437\u043E\u043F\u0430\u0441\u043D\u043E\u0441\u0442\u0438."))))));
+                        React.createElement("span", null, cloudBinding ? 'Закрытая серверная альфа. Используйте только синтетические данные и храните резервные копии отдельно.' : 'Сервер работает только на 127.0.0.1. Не публикуйте его в интернете без отдельной системы безопасности.'))))));
     }
     renderEditDrawer() {
         const s = this.state, sc = s.selectedCell;
