@@ -120,13 +120,20 @@ def on_io(_, exc):
     return JSONResponse(status_code=422, content={'detail': str(exc)})
 
 
+from core.exact_values import records as exact_records, scalar as exact_scalar, JS_MAX_INTEGER
+
+
 def safe(obj: Any):
     if isinstance(obj, pd.DataFrame):
-        return json.loads(obj.to_json(orient='records', date_format='iso', force_ascii=False))
+        return exact_records(obj)
     if isinstance(obj, pd.Series):
-        return json.loads(obj.to_json(date_format='iso', force_ascii=False))
+        return {str(k): exact_scalar(v, browser=True) for k, v in obj.items()}
     if isinstance(obj, (np.integer, np.floating, np.bool_)):
         return safe(obj.item())
+    if obj is pd.NA or obj is pd.NaT:
+        return None
+    if isinstance(obj, int) and not isinstance(obj, bool) and abs(obj) > JS_MAX_INTEGER:
+        return str(obj)
     if isinstance(obj, float):
         return obj if np.isfinite(obj) else None
     if isinstance(obj, dict):
@@ -162,15 +169,23 @@ def parse_import(name, raw, separator='auto', decimal='auto', sheet='', text_col
         except Exception as exc:
             raise ValueError('Проверьте формат книги Excel и выбранный лист.') from exc
     elif suffix == '.json':
-        df = pd.read_json(io.BytesIO(raw), dtype=False, convert_dates=False)
+        # Decode row-oriented JSON without pandas' float inference on large IDs.
+        parsed = json.loads(raw)
+        if not isinstance(parsed, (list, dict)):
+            raise ValueError('JSON должен содержать таблицу')
+        df = pd.DataFrame(parsed, dtype=object)
     else:
         raise ValueError('Поддерживаются CSV, XLS, XLSX и JSON.')
     df.columns = df.columns.map(str)
     if suffix != '.csv':
         for col in df:
-            series = df[col].replace(['', *missing], None)
+            series = pd.Series([None if isinstance(v,str) and v in ('', *missing) else v for v in df[col]], index=df.index, dtype=object)
             if col in text_columns or all(isinstance(v,str) for v in series.dropna()):
                 df[col] = series.astype('string')
+            elif any(isinstance(v, (int, np.integer)) and not isinstance(v, (bool, np.bool_)) and abs(v) > JS_MAX_INTEGER for v in series.dropna()):
+                df[col] = series.astype('string')
+            elif len(series.dropna()) and all(isinstance(v, (int, np.integer)) and not isinstance(v, (bool, np.bool_)) for v in series.dropna()):
+                df[col] = series.astype('Int64' if series.isna().any() else 'int64')
             else:
                 df[col] = series.infer_objects()
     if df.empty and not (preview and sheets):
@@ -569,8 +584,8 @@ def duplicates_search(pid:str,did:str,body:dict=Body(...)):
     candidates_rows = []
     for candidate in safe(candidates.head(300)):
         first, second = int(candidate['Оставить строку']), int(candidate['Возможный дубликат'])
-        candidates_rows.append({**candidate, 'first_values': safe(df.iloc[first-1].to_dict()),
-                                'second_values': safe(df.iloc[second-1].to_dict())})
+        candidates_rows.append({**candidate, 'first_values': exact_records(df.iloc[[first-1]])[0],
+                                'second_values': exact_records(df.iloc[[second-1]])[0]})
     return {'candidates': candidates_rows, 'count':len(candidates),'source_version':ds['current_version'],
             'truncated':len(candidates)>300}
 
@@ -701,7 +716,7 @@ def put_data_dictionary(pid: str, did: str, body: dict = Body(...)):
 def missing_rows_preview(pid: str, did: str, body: dict = Body(...)):
     ds, df = active(pid, did)
     result = cleanup_preview(df, body, dataset_id=did, version=ds['current_version'])
-    result['sample'] = [{**r, 'values': safe(df.iloc[r['position']].iloc[:16].to_dict())}
+    result['sample'] = [{**r, 'values': exact_records(df.iloc[[r['position']], :16])[0]}
                         for r in result['sample']]
     result.pop('_positions')
     return result

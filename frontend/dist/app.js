@@ -161,7 +161,7 @@ class InteractiveGrid extends React.Component {
                                 return React.createElement("tr", { key: meta.id, className: r && latest ? (excluded ? 'ig-excluded' : (d === null || d === void 0 ? void 0 : d.subset) === 'category' && category && String(row[category]) === d.level ? 'ig-match' : 'ig-used') : '' },
                                     React.createElement("td", { className: "position" }, meta.position + 1),
                                     t.columns.map(c => React.createElement("td", { key: c },
-                                        React.createElement("button", { className: 'cell-btn ' + (row[c] == null ? 'missing' : ''), title: "\u0420\u0435\u0434\u0430\u043A\u0442\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0435", onClick: () => this.props.edit(row, c, meta) }, fmt(row[c])))),
+                                        React.createElement("button", { className: 'cell-btn ' + (row[c] == null ? 'missing' : ''), title: "\u0420\u0435\u0434\u0430\u043A\u0442\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0435", onClick: () => this.props.edit(row, c, meta) }, exactCell(row[c])))),
                                     (r === null || r === void 0 ? void 0 : r.mode) === 'paired' && s.delta ? React.createElement("td", null, excluded ? '—' : fmt(Number(row[cols[1]]) - Number(row[cols[0]]))) : null);
                             }),
                             !t.rows.length ? React.createElement("tr", null,
@@ -256,7 +256,7 @@ class InteractiveGrid extends React.Component {
                                             React.createElement("th", null, s.delta && r.mode === 'paired' ? 'Δ / причина' : 'Причина исключения'))),
                                     React.createElement("tbody", null, d.rows.map((row) => React.createElement("tr", { key: row.position, className: row.reason ? 'ig-excluded' : 'ig-used' },
                                         React.createElement("td", null, row.position + 1),
-                                        cols.map(c => React.createElement("td", { key: c }, fmt(row.cells[c]))),
+                                        cols.map(c => React.createElement("td", { key: c }, exactCell(row.cells[c]))),
                                         React.createElement("td", null, row.reason || (s.delta && r.mode === 'paired' ? fmt(row.delta) : '—'))))))),
                             d.page > 1 ? React.createElement("button", { onClick: () => this.rows(d.subset, d.page - 1, d.level) }, "\u041F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0438\u0435 30") : null,
                             d.page * 30 < d.total ? React.createElement("button", { onClick: () => this.rows(d.subset, d.page + 1, d.level) }, "\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0435 30") : null) : null,
@@ -289,6 +289,7 @@ const icons = {
 function I({ n, size = 18 }) { return React.createElement("svg", { width: size, height: size, fill: "none", stroke: "currentColor", strokeWidth: "1.7", strokeLinecap: "round", strokeLinejoin: "round", viewBox: "0 0 24 24", "aria-hidden": "true" },
     React.createElement("path", { d: icons[n] || icons.file })); }
 const pFmt = (x) => x === null || x === undefined ? '—' : (x > 0 && x < 0.001 ? '< 0,001' : fmt(x));
+const exactCell = (x) => x === null || x === undefined ? '—' : String(x);
 const fmt = (x) => x === null || x === undefined || x === '' ? '—' : (typeof x === 'number' && isFinite(x) ? Number(x.toFixed(4)).toLocaleString('ru-RU') : String(x));
 const u = (pid, did, rest = '') => '/api/projects/' + encodeURIComponent(pid) + (did ? '/datasets/' + encodeURIComponent(did) : '') + rest;
 async function api(path, method = 'GET', data) {
@@ -1755,7 +1756,7 @@ class QuickAnalysisView extends React.Component {
                             React.createElement("table", { className: "data-table" },
                                 React.createElement("thead", null,
                                     React.createElement("tr", null, cols.map(c => React.createElement("th", { key: c }, c)))),
-                                React.createElement("tbody", null, m.rows.slice(0, 3).map((row, i) => React.createElement("tr", { key: i }, cols.map(c => React.createElement("td", { key: c }, fmt(row[c]))))))))) : null),
+                                React.createElement("tbody", null, m.rows.slice(0, 3).map((row, i) => React.createElement("tr", { key: i }, cols.map(c => React.createElement("td", { key: c }, exactCell(row[c]))))))))) : null),
                 React.createElement("section", { hidden: s.stage !== 'quality', id: "quick-step-quality", className: "panel quick-step quick-step-quality" },
                     React.createElement("div", { className: "quick-step-top" },
                         React.createElement("span", { className: "quick-num" }, "2"),
@@ -1893,6 +1894,7 @@ class QuickAnalysisView extends React.Component {
                             React.createElement("div", null,
                                 React.createElement("small", null, "p-value"),
                                 React.createElement("strong", null, pFmt(analysis === null || analysis === void 0 ? void 0 : analysis.p_value)))) : null,
+                        s.goal === 'correlation' && (analysis === null || analysis === void 0 ? void 0 : analysis.method) === 'spearman' && !(analysis === null || analysis === void 0 ? void 0 : analysis.p_method) ? React.createElement("p", { className: "text-note" }, "\u0418\u0441\u0442\u043E\u0440\u0438\u0447\u0435\u0441\u043A\u0438\u0439 \u0440\u0430\u0441\u0447\u0451\u0442: \u043C\u0435\u0442\u043E\u0434 p-value \u043D\u0435 \u0437\u0430\u0444\u0438\u043A\u0441\u0438\u0440\u043E\u0432\u0430\u043D. \u041F\u0435\u0440\u0435\u0441\u0447\u0438\u0442\u0430\u0439\u0442\u0435 \u043F\u043E \u0438\u0441\u0445\u043E\u0434\u043D\u044B\u043C \u0434\u0430\u043D\u043D\u044B\u043C.") : null,
                         grouping ? React.createElement("div", { className: "quick-metrics" },
                             React.createElement("div", null,
                                 React.createElement("small", null, "\u0420\u0430\u0437\u043D\u0438\u0446\u0430 B \u2212 A"),
@@ -2428,7 +2430,7 @@ class WorkflowStudioView extends React.Component {
                             React.createElement("table", { className: "data-table" },
                                 React.createElement("thead", null,
                                     React.createElement("tr", null, example.columns.map((c) => React.createElement("th", { key: c }, c)))),
-                                React.createElement("tbody", null, example.rows.map((r, i) => React.createElement("tr", { key: i }, example.columns.map((c) => React.createElement("td", { key: c }, fmt(r[c])))))))) : null,
+                                React.createElement("tbody", null, example.rows.map((r, i) => React.createElement("tr", { key: i }, example.columns.map((c) => React.createElement("td", { key: c }, exactCell(r[c])))))))) : null,
                         canPublish ? React.createElement("div", { className: "wf-publish" },
                             this.viewField('Опубликовать как отдельную таблицу', s.publishName, (v) => this.setState({ publishName: v })),
                             React.createElement("button", { className: "btn primary", disabled: s.busy, onClick: () => this.publish() }, "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C \u043D\u043E\u0432\u0443\u044E \u0442\u0430\u0431\u043B\u0438\u0446\u0443")) : null) : null) : React.createElement("div", { className: "panel-empty" }, "\u041D\u0430\u0436\u043C\u0438\u0442\u0435 \u00AB\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0438 \u0432\u044B\u0447\u0438\u0441\u043B\u0438\u0442\u044C\u00BB \u0438\u043B\u0438 \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u0435 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u0443\u044E \u0441\u0445\u0435\u043C\u0443. \u0412\u0441\u0435 \u0432\u0435\u0442\u0432\u0438 \u0431\u0443\u0434\u0443\u0442 \u0432\u044B\u043F\u043E\u043B\u043D\u0435\u043D\u044B \u0432 \u0442\u043E\u043F\u043E\u043B\u043E\u0433\u0438\u0447\u0435\u0441\u043A\u043E\u043C \u043F\u043E\u0440\u044F\u0434\u043A\u0435."),
@@ -4117,9 +4119,9 @@ class App extends React.Component {
                             " \u00B7 ",
                             e.column),
                         React.createElement("span", null,
-                            fmt(e.old),
+                            exactCell(e.old),
                             " \u2192 ",
-                            fmt(e.value))),
+                            exactCell(e.value))),
                     React.createElement("button", { className: "icon-btn", onClick: () => this.setState({ edits: s.edits.filter((_, j) => j !== i), editPreview: null }) },
                         React.createElement(I, { n: "close", size: 16 }))))),
                 React.createElement("div", { className: "form-actions" },
@@ -4340,7 +4342,7 @@ class App extends React.Component {
                                                 Object.keys(r.first_values || {}).map(c => React.createElement("th", { key: c }, c)))),
                                         React.createElement("tbody", null, [{ n: a, values: r.first_values }, { n: b, values: r.second_values }].map(item => React.createElement("tr", { key: item.n },
                                             React.createElement("th", null, item.n),
-                                            Object.keys(r.first_values || {}).map(c => { var _a; return React.createElement("td", { key: c }, fmt((_a = item.values) === null || _a === void 0 ? void 0 : _a[c])); })))))),
+                                            Object.keys(r.first_values || {}).map(c => { var _a; return React.createElement("td", { key: c }, exactCell((_a = item.values) === null || _a === void 0 ? void 0 : _a[c])); })))))),
                                 React.createElement("div", { className: "dup-decision" }, field('Что сделать с парой', React.createElement("select", { "aria-label": 'Решение по паре ' + a + ' и ' + b, value: chosen, onChange: (e) => this.chooseDuplicate(r, e.target.value) },
                                     React.createElement("option", { value: "none" }, "\u041F\u043E\u043A\u0430 \u043D\u0435 \u0443\u0434\u0430\u043B\u044F\u0442\u044C"),
                                     React.createElement("option", { value: "second" },
@@ -4888,7 +4890,7 @@ class App extends React.Component {
                         React.createElement("strong", null, sc.column)),
                     React.createElement("div", { className: "info-pair" },
                         React.createElement("span", null, "\u0418\u0441\u0445\u043E\u0434\u043D\u043E\u0435 \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0435"),
-                        React.createElement("strong", null, fmt(sc.old))),
+                        React.createElement("strong", null, exactCell(sc.old))),
                     field('Новое значение', React.createElement("input", { autoFocus: true, value: s.editValue, onChange: (e) => this.setState({ editValue: e.target.value }) }), 'Пустая строка будет сохранена как пропуск.'),
                     React.createElement("div", { className: "note-strip" },
                         React.createElement(I, { n: "shield" }),

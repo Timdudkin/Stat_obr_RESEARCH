@@ -56,7 +56,17 @@ def test_education_correlations_vs_scipy(client):
         result=next(n for n in out['nodes'] if n['node_id']==method)['statistics']
         expectation=getattr(stats,method+'r')(frame['math'],frame['reading'])
         assert result['coefficient']==pytest.approx(expectation.statistic,rel=1e-12)
-        assert result['p_value']==pytest.approx(expectation.pvalue,rel=1e-10)
+        if method == 'pearson':
+            assert result['p_value']==pytest.approx(expectation.pvalue,rel=1e-10)
+        else:
+            # Independent rank permutation loop, using the recorded algorithm seed.
+            assert result['p_method']=='monte_carlo_permutation'
+            a=stats.rankdata(frame['math']); a-=a.mean()
+            b=stats.rankdata(frame['reading']); b-=b.mean()
+            rng=np.random.default_rng(result['seed'])
+            threshold=abs(a@b)
+            count=sum(abs(a@rng.permutation(b))>=threshold for _ in range(result['permutations']))
+            assert result['p_value']==pytest.approx((count+1)/(result['permutations']+1))
     assert len(next(n for n in out['nodes'] if n['node_id']=='plot')['chart']['items'])==8
     assert next(n for n in out['nodes'] if n['node_id']=='pearson')['contract']['rows']==24
     wf=ok(client.post(f'/api/projects/{pid}/workflows',json={'spec':spec}))

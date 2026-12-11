@@ -10,6 +10,8 @@ from collections import Counter
 from hashlib import sha256
 from uuid import uuid4
 import sqlite3
+import json
+from core.exact_values import scalar
 
 import pandas as pd
 
@@ -20,14 +22,11 @@ def _fingerprints(df: pd.DataFrame) -> list[str]:
     if df.columns.has_duplicates:
         raise ValueError("Для отслеживания строк нужны уникальные имена столбцов")
     # Включаем порядок и наименования колонок, чтобы смена схемы не смешала записи.
-    # pandas приводит даты и NaN к канонической JSON-форме; НЕ используем индекс.
     keys = tuple(str(x) for x in df.columns)
     if len(set(keys)) != len(keys):
         raise ValueError("Столбцы различаются только типом названия")
-    data = df.reset_index(drop=True).to_json(orient='values', date_format='iso',
-                                             double_precision=15, force_ascii=False)
-    import json
-    rows = json.loads(data)
+    # Exact scalar encoding: close floating-point rows cannot collide through rounding.
+    rows = ([scalar(v) for v in row] for row in df.itertuples(index=False, name=None))
     schema = json.dumps(keys, ensure_ascii=False, separators=(',', ':'))
     return [sha256((schema + '\0' + json.dumps(row, ensure_ascii=False,
                    separators=(',', ':'), default=str)).encode('utf-8')).hexdigest() for row in rows]
@@ -64,9 +63,11 @@ class RowLineage:
         current_df = self.storage.load_dataset(project_id,dataset_id,number)
         fps = _fingerprints(current_df)
         occurrences = Counter(fps)
-        prev_counts = Counter(r['fingerprint'] for r in older)
-        prev_unique = {r['fingerprint']:r['row_id'] for r in older
-                       if prev_counts[r['fingerprint']] == 1}
+        # Recompute old fingerprints in memory, preserving historical UUIDs and rows.
+        # A legacy rounded fingerprint must never be used to link a new record.
+        prev_fps = _fingerprints(self.storage.load_dataset(project_id, dataset_id, number-1)) if older else []
+        prev_counts = Counter(prev_fps)
+        prev_unique = {fp: r['row_id'] for fp, r in zip(prev_fps, older) if prev_counts[fp] == 1 and r['status'] != 'duplicate_ambiguous'}
         batch = []
         for pos, fp in enumerate(fps):
             if number > 1 and occurrences[fp] == 1 and fp in prev_unique:

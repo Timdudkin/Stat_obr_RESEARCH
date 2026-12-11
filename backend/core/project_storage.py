@@ -2,7 +2,7 @@
 
 Решение: SQLite хранит метаданные и журнал; исходные файлы и версии DataFrame —
 в отдельных непрозрачно названных файлах. Исходники никогда не перезаписываются.
-Никакого pickle: при отсутствии pyarrow используется JSON-table (ограниченный fallback).
+Никакого pickle: при отсутствии pyarrow используется точный JSON-table-v2 (проверяемый fallback).
 """
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ from uuid import UUID, uuid4
 from typing import Callable
 
 import pandas as pd
+
+from core.exact_values import encode_frame, decode_frame, verify_frame
 
 
 class ConflictError(RuntimeError):
@@ -50,16 +52,16 @@ def _atomic_write(path: Path, content: bytes) -> None:
 
 
 def _serialize_frame(df: pd.DataFrame) -> tuple[bytes, str]:
-    """Parquet — основной формат; JSON-table — резерв для окружения без pyarrow.
-
-    JSON-table не рассчитан на все экзотические Python-object столбцы; именно
-    поэтому мы сохраняем неизменяемый файл-источник для восстановления.
-    """
+    """Prefer Parquet; verify exact round-trip before any persistent write."""
     if importlib.util.find_spec("pyarrow") is not None:
         out = BytesIO()
         df.to_parquet(out, index=False, engine="pyarrow")
-        return out.getvalue(), "parquet"
-    return df.to_json(orient="table", index=False, date_format="iso", double_precision=15, force_ascii=False).encode("utf-8"), "json-table"
+        payload = out.getvalue()
+        verify_frame(df, pd.read_parquet(BytesIO(payload), engine="pyarrow"))
+        return payload, "parquet"
+    payload = encode_frame(df)
+    verify_frame(df, decode_frame(payload))
+    return payload, "json-table-v2"
 
 
 def _deserialize_frame(payload: bytes, fmt: str) -> pd.DataFrame:
@@ -67,6 +69,8 @@ def _deserialize_frame(payload: bytes, fmt: str) -> pd.DataFrame:
         if importlib.util.find_spec("pyarrow") is None:
             raise RuntimeError("Для открытия этого проекта установите pyarrow: pip install pyarrow")
         return pd.read_parquet(BytesIO(payload), engine="pyarrow")
+    if fmt == "json-table-v2":
+        return decode_frame(payload)
     if fmt == "json-table":
         return pd.read_json(StringIO(payload.decode("utf-8")), orient="table")
     raise ValueError(f"Неизвестный формат снимка: {fmt}")
@@ -96,7 +100,7 @@ def _safe_data_path(root: Path, relative: str, *, project_id: str,
             raise IOError("Недопустимый формат исходного файла")
         expected = (pid, 'sources', did + suffix)
     elif kind == 'snapshot':
-        if version is None or int(version) < 1 or fmt not in {'parquet', 'json-table'}:
+        if version is None or int(version) < 1 or fmt not in {'parquet', 'json-table', 'json-table-v2'}:
             raise IOError("Некорректная версия или формат снимка")
         ext = 'parquet' if fmt == 'parquet' else 'json'
         expected = (pid, 'datasets', did, f'v{int(version):06d}.{ext}')

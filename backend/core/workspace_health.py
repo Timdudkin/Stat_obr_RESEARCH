@@ -136,7 +136,7 @@ class WorkspaceDoctor:
                     pid = ds_to_proj.get(did)
                     fmt = v['format']
                     expected_filename = (f'v{version:06d}.parquet' if fmt == 'parquet'
-                                         else f'v{version:06d}.json' if fmt == 'json-table'
+                                         else f'v{version:06d}.json' if fmt in ('json-table', 'json-table-v2')
                                          else None)
                     path_parts = PurePosixPath(v['path'].replace('\\', '/')).parts
                     if (expected_filename is None or pid is None

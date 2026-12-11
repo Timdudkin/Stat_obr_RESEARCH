@@ -22,6 +22,8 @@ from core.statistical_design import compute_result
 from core.analysis_safety import identifier_hints
 from core.workflow_comparison import compare_branches
 from scipy import stats
+from core.spearman import spearman_test, describe_p
+from core.exact_values import records as exact_records
 
 KIND_ARITY = {'source': 0, 'select': 1, 'filter': 1, 'drop_missing': 1,
               'derive': 1, 'merge': 2, 'describe': 1, 'welch': 1,
@@ -61,7 +63,7 @@ def _json_number(value):
 
 def _preview(frame: pd.DataFrame, limit=8):
     # JSON data is returned ONLY to the requesting local browser, never persisted in wf_runs.
-    return json.loads(frame.head(limit).to_json(orient='records', date_format='iso', force_ascii=False))
+    return exact_records(frame.head(limit))
 
 
 def _numeric_column(df, column, *, exclude_identifiers=True):
@@ -98,7 +100,11 @@ def _correlation(frame, cfg):
         raise ValueError('Для корреляции требуется не менее четырёх полных пар значений')
     if complete['x'].nunique() < 2 or complete['y'].nunique() < 2:
         raise ValueError('Корреляция не определена для постоянного показателя')
-    coefficient, p = (stats.pearsonr if method == 'pearson' else stats.spearmanr)(complete['x'], complete['y'])
+    meta = {}
+    if method == 'spearman':
+        coefficient, p, meta = spearman_test(complete['x'], complete['y'])
+    else:
+        coefficient, p = stats.pearsonr(complete['x'], complete['y'])
     if not math.isfinite(float(coefficient)) or not math.isfinite(float(p)):
         raise ValueError('Корреляция не определена для этих данных')
     result = {'method':method, 'x':xcol, 'y':ycol, 'n':n,
@@ -112,7 +118,8 @@ def _correlation(frame, cfg):
             z = np.arctanh(coefficient)
             margin = stats.norm.ppf(0.975) / math.sqrt(n - 3)
             result['ci_95_approx'] = [float(np.tanh(z-margin)), float(np.tanh(z+margin))]
-    warnings=[]
+    result.update(meta)
+    warnings=[describe_p(meta)] if meta else []
     if not subject: warnings.append('ID не задан: независимость наблюдений не проверена')
     if n < 10: warnings.append('Малая выборка: оценка корреляции может быть неустойчивой')
     if len(frame) > n: warnings.append('Корреляция рассчитана по полным парам значений (complete cases)')
