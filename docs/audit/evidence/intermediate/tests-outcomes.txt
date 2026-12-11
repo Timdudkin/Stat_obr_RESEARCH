@@ -1,0 +1,19 @@
+[tests]
+SKIPPED [1] backend/tests/test_optional_parquet.py:5: В среде сборки отсутствует pyarrow
+SKIPPED [1] backend/tests/test_optional_ui.py:9: В среде сборки нет Streamlit
+353 passed, 2 skipped, 1 warning in 16.06s
+
+[package]
+1 passed, 1 warning in 48.08s
+
+[alpha-api]
+1 passed, 1 warning in 3.16s
+
+[optional-tests]
+E           FileNotFoundError: AppTest script not found at <repo>/backend/app.py. Relative paths are resolved against the file that calls AppTest.from_file().
+E           FileNotFoundError: AppTest script not found at <repo>/backend/app.py. Relative paths are resolved against the file that calls AppTest.from_file().
+E           FileNotFoundError: AppTest script not found at <repo>/backend/app.py. Relative paths are resolved against the file that calls AppTest.from_file().
+FAILED backend/tests/test_optional_ui.py::test_empty_workspace_opens_without_errors
+FAILED backend/tests/test_optional_ui.py::test_existing_project_dashboard_and_dataset_switch
+FAILED backend/tests/test_optional_ui.py::test_research_lab_sidebar_contains_six_sections
+3 failed, 1 passed, 1 warning in 0.84s

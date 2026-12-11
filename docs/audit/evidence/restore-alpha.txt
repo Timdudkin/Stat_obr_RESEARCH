@@ -1,0 +1,1 @@
+PASS offline copy to clean directory; 2 restored users signed in, persisted build selection, distinct project UUIDs and 2 CSV export hashes matched.

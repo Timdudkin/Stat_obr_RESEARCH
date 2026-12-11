@@ -1,0 +1,5 @@
+{"n": 100, "navigation_to_first_visible_row_s": 0.2924, "rendered_rows": 30}
+{"reload_after_queue": 0, "dataset_version": 1}
+{"n": 1000, "navigation_to_first_visible_row_s": 0.1858, "rendered_rows": 30}
+{"n": 10000, "navigation_to_first_visible_row_s": 0.4334, "rendered_rows": 30}
+{"n": 100000, "navigation_to_first_visible_row_s": 3.0131, "rendered_rows": 30}
