@@ -122,6 +122,9 @@ if CLOUD_MODE:
     workflow_studio = _WorkspaceProxy('workflow_studio')
     descriptive_studio = _WorkspaceProxy('descriptive_studio')
 else:
+    from update_manager import ensure_slot_guard, assert_workspace_compatible
+    ensure_slot_guard(ROOT)
+    assert_workspace_compatible(ROOT,DATA_ROOT)
     _local_workspace = create_workspace(DATA_ROOT)
     storage = _local_workspace.storage
     projects = _local_workspace.projects

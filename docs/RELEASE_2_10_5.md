@@ -1,0 +1,23 @@
+# 2.10.5 — Scientific Integrity
+
+Release candidate based on main `1e9e7892df559922d8f83039cefc7fd2c73e1d67`, including accepted PRs #8–10. The scientific fixes (S1–S4), independent audit evidence, and repaired closed Server Alpha are already in main. This release adds the workspace compatibility barrier. No cloud activation or real sensitive data is authorized.
+
+## Workspace compatibility contract
+
+- Legacy packages without `workspace_epoch` support epoch 1. This version supports epoch 2, including `json-table-v2` snapshots and report format 2. New snapshots preserve numeric precision; existing corrupted values cannot be restored from rounded copies.
+- Before first supported local launch of an epoch-2 writer, the stopped workspace is copied to `.updates/backups/workspace-…/projects` outside the research directory, each file's SHA-256 is checked against source before/after copying, and an independent copy of SQLite is checked with `PRAGMA quick_check`. `manifest.json` lists hashes. No format marker is written if the backup fails. Empty workspaces are also marked. Existing legacy files are not rewritten on startup.
+- `.statobr-workspace-format.json` records epoch 2 and the backup location. Both install and rollback check the target workspace BEFORE activating a version. Old readers are blocked even if the marker is missing but v2 snapshot or report metadata exists. Unknown formats and invalid markers fail closed. The guard also runs before supervised startup. A compatible rollback (epoch 2 → epoch 2) is still possible.
+- Switching to isolated preview workspaces does not downgrade the stable workspace. Returning to a previous compatible stable workspace remains possible.
+- A legacy executable outside the guarded launcher cannot be retroactively changed. Never launch old binaries directly against an epoch-2 workspace, remove its marker, or restore the old launcher over the new one. A separate verified pre-transition copy can be opened by the old program; changes made after the transition will not be in that copy. The guard is an application compatibility mechanism, not an access-control boundary against deliberate bypass or external writers.
+
+## Existing installations: one-time launcher bridge
+
+The root supervisor is NOT replaced by normal application updates. The new slot rejects activation by a legacy supervisor, including the old preflight import. Stop the app completely. Use `03_UPGRADE_LAUNCHER.bat` from the reviewed transition kit, `scripts/UPGRADE_LAUNCHER.bat` from the extracted verified 2.10.5 release, or `python scripts/upgrade_launcher.py "<old installation folder>"` from that extracted release. The script verifies the known previous updater Git blob, takes the same installation lock, checks the local server port, makes a verified backup of the previous updater, and replaces only `update_manager.py` atomically. No workspace, active slot or existing application version is changed by the bridge. Only the exact known previous updater (2.10.4, Git blob ef3e712a6a466999c41088b93d13671886edbcd1) is supported. Unknown launchers are rejected rather than overwritten. After v2.10.5 is published, restart the existing app and use its usual update button. Do not run this transition on a running installation. A clean installation already has the new guard; for an old unsupported launcher use a new installation and a separate verified workspace copy, not the live old workspace.
+
+Backups are local, unencrypted, and need enough free disk space. The launcher lock only coordinates launches within one installation. Close every process or other installation that can write to the same workspace; do not edit files externally during backup. Keep a separate offline copy before updating. If rollback is blocked, do not force it. To recover a pre-upgrade workspace, verify the manifest and copy the entire backup/projects directory to a NEW folder; leave the live workspace untouched. Do not assume an old backup contains later work.
+
+## Verification and release gates
+
+- New regression tests cover marker creation, byte-verified backup, simulated copy corruption, legacy snapshots and reports without markers, unknown formats, blocked rollback, compatible rollback and launcher bridge.
+- Standard CI remains mandatory. Tag v2.10.5 must run the complete CI matrix instead of reusing a prior PR artifact. The packaged smoke test uses a synthetic prior version with the same implementation, not a historical binary. Test the bridge against the actual old supervisor separately before general distribution.
+- Independent mathematical review, dependency remediation (W2), disk quotas, backup/restore in Railway, performance and broader version manager remain separate work. Cloud stays in smoke mode.

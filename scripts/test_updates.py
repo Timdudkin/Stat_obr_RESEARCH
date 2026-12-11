@@ -190,3 +190,90 @@ def test_rollback_receipt(tmp_path,install_root,monkeypatch):
     assert record['installed']['tag']=='v2.9.4'
     assert Path(record['active_path'])==install_root.resolve()
     assert Path(record['backup_path']).is_dir()
+
+
+def test_epoch_transition_backup_and_block_rollback(install_root, tmp_path, monkeypatch):
+    import sqlite3
+    root=install_root; data=root/'projects'
+    with sqlite3.connect(data/'workspace.sqlite3') as db:
+        db.execute('CREATE TABLE versions (format TEXT)')
+        db.execute("INSERT INTO versions VALUES ('json-table')")
+    p=make_package(tmp_path)
+    q=tmp_path/'epoch2.zip'
+    with zipfile.ZipFile(p) as src, zipfile.ZipFile(q,'w') as out:
+        for name in src.namelist():
+            out.writestr(name,json.dumps({**json.loads(src.read(name)), 'workspace_epoch':2}) if name=='version.json' else src.read(name))
+    mock_download(monkeypatch,q)
+    assert u.install(root,data,'2.9.5')
+    slot=u.active(root)
+    assert not (data/u.WORKSPACE_MARKER).exists()
+    backup=u.prepare_workspace(root,slot,data)
+    assert backup and (backup/'manifest.json').is_file()
+    assert u.read_json(backup/'manifest.json')['files']['workspace.sqlite3']==u.digest(data/'workspace.sqlite3')
+    assert not (backup/'projects'/u.WORKSPACE_MARKER).exists()
+    assert u.prepare_workspace(root,slot,data) is None
+    with sqlite3.connect(data/'workspace.sqlite3') as db:
+        db.execute("INSERT INTO versions VALUES ('json-table-v2')")
+    before=u.digest(data/'workspace.sqlite3')
+    with pytest.raises(ValueError,match='Несовместимый'):
+        u.rollback(root,data)
+    assert u.active(root)==slot and u.digest(data/'workspace.sqlite3')==before
+    assert u.receipts(root)[-1]['phase']=='failed'
+    # A separate pre-transition copy remains compatible with the previous reader.
+    u.assert_workspace_compatible(root,backup/'projects')
+
+
+@pytest.mark.parametrize('kind',['snapshot','report','unknown','bad-marker'])
+def test_epoch_detection_without_valid_marker(install_root,kind):
+    import sqlite3
+    data=install_root/'projects'
+    with sqlite3.connect(data/'workspace.sqlite3') as db:
+        if kind in ('snapshot','unknown'):
+            db.execute('CREATE TABLE versions (format TEXT)')
+            db.execute('INSERT INTO versions VALUES (?)',('json-table-v2' if kind=='snapshot' else 'future',))
+        elif kind=='report':
+            db.execute('CREATE TABLE research_reports (result_json TEXT)')
+            db.execute('INSERT INTO research_reports VALUES (?)',('{"format":2}',))
+    if kind=='bad-marker':
+        u.write_json(data/u.WORKSPACE_MARKER,{'epoch':3})
+    with pytest.raises(ValueError):u.assert_workspace_compatible(install_root,data)
+
+
+def test_backup_copy_failure_no_marker(install_root,monkeypatch):
+    root=install_root;data=root/'projects'
+    cfg=u.config(root);u.write_json(root/'version.json',{**cfg,'workspace_epoch':2})
+    original=shutil.copytree
+    def broken(src,dst,*a,**kw):
+        result=original(src,dst,*a,**kw)
+        (Path(dst)/'study.csv').write_text('bad')
+        return result
+    monkeypatch.setattr(shutil,'copytree',broken)
+    with pytest.raises(RuntimeError,match='verification failed'):u.prepare_workspace(root,root,data)
+    assert not (data/u.WORKSPACE_MARKER).exists()
+    assert (data/'study.csv').read_text()=='x\n1\n'
+
+
+def test_legacy_supervisor_guard(install_root,monkeypatch):
+    slot=install_root/'.updates'/'versions'/('slot-'+'a'*32)
+    monkeypatch.delenv('STOBR_WORKSPACE_GUARD',raising=False)
+    with pytest.raises(RuntimeError,match='UPGRADE_LAUNCHER'):u.ensure_slot_guard(slot)
+    monkeypatch.setenv('STOBR_WORKSPACE_GUARD','2')
+    u.ensure_slot_guard(slot)
+
+
+def test_launcher_upgrade_isolated_and_idempotent(tmp_path,monkeypatch):
+    from scripts import upgrade_launcher as b
+    root=tmp_path/'old';root.mkdir();(root/'run.py').write_text('old launcher')
+    u.write_json(root/'version.json',{'version':'2.10.4','repository':b.REPOSITORY,'update_protocol':1})
+    dst=root/'update_manager.py';dst.write_text('old updater')
+    monkeypatch.setattr(b,'SUPPORTED_OLD',{b.blob(dst)})
+    data=root/'projects';data.mkdir();(data/'study.csv').write_text('untouched')
+    backup=b.upgrade(root)
+    assert (backup/'update_manager.py').read_text()=='old updater'
+    assert u.digest(dst)==u.digest(b.SOURCE/'update_manager.py')
+    assert (data/'study.csv').read_text()=='untouched'
+    assert u.config(root)['version']=='2.10.4'
+    assert b.upgrade(root) is None
+    dst.write_text('unknown updater')
+    with pytest.raises(ValueError,match='Unknown launcher'):b.upgrade(root)
+    assert dst.read_text()=='unknown updater'

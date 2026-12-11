@@ -47,7 +47,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Find previously verified identical PR artifact
         id: reuse
-        if: ${{ github.event_name != 'pull_request' && github.actor == github.repository_owner }}
+        if: ${{ github.event_name != 'pull_request' && github.actor == github.repository_owner && steps.commit.outputs.tag != 'v2.10.5' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.commit.outputs.sha }}
